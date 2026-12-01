@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-tema="claro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SATUS Visualizador STEP</title>
+<link rel="icon" href="{{FAVICON}}">
+<style>
+  @font-face{font-family:"Figtree";font-weight:500;font-style:normal;font-display:swap;src:url(data:font/woff2;base64,{{FONT500}}) format("woff2")}
+  @font-face{font-family:"Figtree";font-weight:700;font-style:normal;font-display:swap;src:url(data:font/woff2;base64,{{FONT700}}) format("woff2")}
+  /* Identidade visual SATUS: Manual de Marca STS-SG-MN-003, seção 11 "Aplicações digitais" */
+  :root{
+    --verde:#889976; --verde-neg:#A9C18A; --ink:#231F20; --escuro:#1C1B1B; --branco:#FFFFFF;
+    --linha:#D6D6D6; --linha-forte:#231F20; --suave:#555152; --cab-tabela:#EDEDED; --realce:#F4F5F2;
+    --sup:#FFFFFF; --sobre-verde:#FFFFFF; --perigo:#A3271C; --alerta-f:#FDF1D2; --alerta-b:#E5C46A;
+    --r-tabela:0; --r-etiqueta:4px; --r-controle:6px; --r-cartao:8px; --r-busca:999px;
+    --sombra-botao:0 2px 0 rgba(35,31,32,.30);
+  }
+  [data-tema="escuro"]{--sup:#1C1B1B;--ink:#F2F2F2;--verde:#A9C18A;--linha:#3C3A3A;--linha-forte:#8A8687;--suave:#BDB9BA;--cab-tabela:#2A2828;--realce:#2A2828;
+    --sobre-verde:#1C1B1B;--perigo:#F08A7E;--alerta-f:#3D3418;--alerta-b:#7A6420;--sombra-botao:0 2px 0 rgba(0,0,0,.7);color-scheme:dark}
+  *{box-sizing:border-box}
+  html,body{height:100%;overflow:hidden}
+  body{margin:0;font-family:"Figtree",system-ui,Helvetica,Arial,sans-serif;font-weight:500;font-size:14.67px;line-height:1.5;color:var(--ink);background:var(--sup)}
+  b,strong{font-weight:700}
+  :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+  .oculto{display:none!important}
+  /* estrutura de tela: menu lateral 248 px + cabeçalho 64 px */
+  .app{display:grid;grid-template-columns:var(--larg-lateral) minmax(0,1fr);height:100vh;position:relative;--larg-lateral:248px;--larg-painel:340px;--vao:24px}
+  .lateral{border-right:1px solid var(--linha);display:flex;flex-direction:column;min-height:0;background:var(--sup)}
+  .lat-logo{height:64px;flex:0 0 64px;display:flex;align-items:center;padding:0 12px;border-bottom:1px solid var(--linha)}
+  .lat-logo svg{height:52px;width:auto;display:block}
+  .topo-logo{display:none;flex:0 0 auto}.topo-logo svg{height:44px;width:auto;display:block}
+  svg.logo-esc{display:none}[data-tema="escuro"] svg.logo-cla{display:none}[data-tema="escuro"] svg.logo-esc{display:block}
+  /* barras laterais recolhíveis (estrutura à esquerda, painel à direita) */
+  .app.sem-lateral{grid-template-columns:minmax(0,1fr)}.app.sem-lateral .lateral{display:none}.app.sem-lateral .topo-logo{display:block}
+  .app.sem-painel main{grid-template-columns:minmax(0,1fr)}.app.sem-painel .painel{display:none}
+  /* alças: uma seta em cada borda recolhe ou expande a barra daquele lado */
+  .alca{position:absolute;top:50%;transform:translateY(-50%);width:16px;height:64px;padding:0;border:1px solid var(--linha-forte);background:var(--sup);color:var(--ink);cursor:pointer;z-index:4;display:flex;align-items:center;justify-content:center}
+  .alca::before{content:"";position:absolute;inset:-4px}
+  .alca:hover{background:var(--verde);color:var(--sobre-verde)}
+  .alca svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+  .alca-esq{left:var(--larg-lateral);border-left:0;border-radius:0 var(--r-controle) var(--r-controle) 0}
+  .app.sem-lateral .alca-esq{left:0}
+  .alca-dir{right:calc(16px + var(--larg-painel) + (var(--vao) - 16px) / 2);border-radius:var(--r-controle)}
+  .app.sem-painel .alca-dir{right:0;border-right:0;border-radius:var(--r-controle) 0 0 var(--r-controle)}
+  .app.sem-lateral .alca-esq svg,.app.sem-painel .alca-dir svg{transform:scaleX(-1)}
+  .topo-esq{display:flex;align-items:center;gap:16px;min-width:0}.topo-tit{min-width:0}
+  #resumo{position:absolute;left:12px;top:12px;background:var(--sup);border:1px solid var(--linha-forte);border-radius:var(--r-controle);padding:4px 12px;font-size:13.33px;max-width:55%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+  #resumo b{font-size:14.67px;font-variant-numeric:tabular-nums}
+  .lat-bloco{padding:16px 12px 12px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--linha)}
+  .lat-grupo{font-size:13.33px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--suave);padding:0 4px}
+  .lat-arv{flex:1;min-height:0;display:flex;flex-direction:column;padding:16px 0 0}
+  .arv-topo{display:flex;justify-content:space-between;align-items:center;padding:0 12px 8px 16px}
+  .arv-busca{padding:0 12px 12px;display:flex;flex-direction:column;gap:4px}
+  .arv-busca label{font-weight:700;font-size:13.33px;padding:0 4px}
+  .arv-busca .nota{margin:0;padding:0 4px}
+  /* ações de visibilidade: botão com ícone e nome */
+  .fer{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:0 12px 12px}
+  .fer button{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:4px;padding:6px 2px 4px;min-height:62px;border:1px solid var(--ink);border-radius:var(--r-controle);background:var(--sup);color:var(--ink);font:inherit;font-size:12px;line-height:14px;font-weight:700;cursor:pointer;box-shadow:var(--sombra-botao)}
+  .fer button:hover:not(:disabled){background:var(--realce)}
+  .fer button:active:not(:disabled){transform:translateY(2px);box-shadow:none}
+  .fer button:disabled{color:var(--suave);border-color:var(--linha);box-shadow:none;cursor:default}
+  .fer svg{width:22px;height:22px;flex:0 0 22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .no.fora{display:none}
+  #arvore.filtrando .filhos.oculto{display:block!important}
+  #arvore.filtrando .abre:not(.vaz){visibility:hidden}
+  #arvore .sem-res{color:var(--suave);padding:8px}
+  .acao{min-height:24px;min-width:24px;border:0;border-radius:var(--r-controle);background:none;cursor:pointer;color:var(--ink);font:inherit;font-size:13.33px;font-weight:700;padding:0 4px;text-decoration:underline;text-decoration-color:var(--verde);text-underline-offset:3px}
+  .acao:hover{background:var(--realce)}
+  #arvore{flex:1;min-height:0;overflow:auto;padding:0 8px 8px;font-size:13.33px}
+  .lin-arv{display:flex;align-items:center;gap:4px;height:28px;border-radius:var(--r-controle);white-space:nowrap;border-left:3px solid transparent}
+  .lin-arv:hover{background:var(--realce)}
+  .lin-arv.sel{background:var(--realce);border-left-color:var(--verde);font-weight:700}
+  .lin-arv.apagado .nm{color:var(--suave);text-decoration:line-through}
+  .lin-arv .abre{width:24px;height:24px;flex:0 0 24px;border:0;background:none;color:var(--ink);cursor:pointer;font-size:13px;padding:0;border-radius:var(--r-controle)}
+  .lin-arv .abre.vaz{cursor:default}
+  .lin-arv input{accent-color:var(--ink);width:14px;height:14px;margin:0;flex:0 0 14px}
+  .lin-arv .nm{cursor:pointer;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;padding:0 4px;line-height:28px}
+  .no.folha .nm{font-weight:inherit}
+  .lateral nav.lat-sobre{padding:12px;border-top:1px solid var(--linha)}
+  .lateral nav button{width:100%;height:40px;border:0;border-radius:var(--r-controle);background:none;text-align:left;padding:0 12px;font:inherit;font-size:14.67px;color:var(--ink);cursor:pointer}
+  .lateral nav button:hover{background:var(--realce)}
+  .lat-rodape{padding:16px;font-size:13.33px;color:var(--suave);border-top:1px solid var(--linha)}
+  .corpo{min-width:0;min-height:0;display:flex;flex-direction:column}
+  .topo{height:64px;flex:0 0 64px;border-bottom:1px solid var(--linha);display:flex;align-items:center;justify-content:space-between;padding:0 16px;gap:16px}
+  .topo>div:first-child{min-width:0}
+  .trilha{font-size:13.33px;color:var(--suave);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .topo h1{font-size:14.67px;line-height:20px;margin:0;font-weight:700;text-transform:uppercase;letter-spacing:.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .topo-dir{display:flex;align-items:center;gap:16px;flex:0 0 auto}
+  #versao{font-size:13.33px;color:var(--suave)}
+  main{flex:1;min-height:0;padding:24px 16px 16px;display:grid;grid-template-columns:minmax(0,1fr) var(--larg-painel);gap:var(--vao)}
+  @media (max-width:1100px){.app{--larg-painel:300px;--vao:16px}}
+  /* cartões */
+  .card{background:var(--sup);border:1px solid var(--linha-forte);border-radius:var(--r-cartao);padding:24px}
+  .card h2{font-size:14.67px;line-height:20px;margin:0 0 16px;font-weight:700;text-transform:uppercase;letter-spacing:.4px}
+  .card-topo{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:16px}
+  .card-topo h2{margin:0}
+  /* campos: rótulo escrito acima */
+  .lin{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .lin>label{font-weight:700;font-size:14.67px}
+  .duas{display:grid;grid-template-columns:1fr 104px;gap:12px;margin-bottom:12px}
+  .marcar{display:flex;align-items:center;gap:8px;cursor:pointer;margin:0 0 8px;min-height:24px}
+  .marcar input{accent-color:var(--ink);width:16px;height:16px;margin:0}
+  .sub-t{font-size:13.33px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--suave);margin:16px 0 4px}
+  table.lista.mats .n{width:auto;white-space:nowrap}table.lista.mats th:first-child{width:46%}
+  input[type=search]{height:32px;border:1px solid var(--ink);border-radius:var(--r-busca);padding:0 12px;font:inherit;font-size:14.67px;background:var(--sup);color:var(--ink);min-width:0;width:100%}
+  input[type=text],select{height:32px;border:1px solid var(--ink);border-radius:var(--r-controle);padding:0 8px;font:inherit;font-size:14.67px;background:var(--sup);color:var(--ink);min-width:0;width:100%}
+  input.num{text-align:right}
+  input.erro{border-color:var(--perigo);outline:2px solid var(--perigo)}
+  input:focus-visible,select:focus-visible{outline:2px solid var(--verde);outline-offset:1px}
+  .nota{font-size:13.33px;line-height:18px;color:var(--suave);margin:0 0 12px}
+  .vazio{color:var(--suave);margin:0}
+  /* botões: 32 px, raio 6 px, sombra de 2 px na base, sem desfoque */
+  button.b{height:32px;min-width:24px;padding:0 16px;border-radius:var(--r-controle);border:1px solid var(--ink);background:var(--sup);color:var(--ink);cursor:pointer;font:inherit;font-size:14.67px;font-weight:700;box-shadow:var(--sombra-botao);white-space:nowrap}
+  button.b:hover{background:var(--realce)}
+  button.b:active{transform:translateY(2px);box-shadow:none}
+  button.b.prim{background:var(--ink);border-color:var(--ink);color:var(--sup)}
+  button.b.prim:hover{filter:brightness(1.25)}
+  button.b.larga{width:100%}
+  button.tema{padding:0 12px;font-size:13.33px}
+  .seg{display:inline-flex;border:1px solid var(--ink);border-radius:var(--r-controle);overflow:hidden;box-shadow:var(--sombra-botao);background:var(--sup)}
+  .seg button{height:32px;min-width:24px;padding:0 12px;border:0;border-right:1px solid var(--ink);background:var(--sup);color:var(--ink);font:inherit;font-size:13.33px;font-weight:700;cursor:pointer;white-space:nowrap}
+  .seg button:last-child{border-right:0}
+  .seg button:hover{background:var(--realce)}
+  .seg button.ativo{background:var(--ink);color:var(--sup);border-right-color:var(--suave)}
+  /* visor */
+  .visor{padding:0;display:flex;flex-direction:column;overflow:hidden;min-width:0;min-height:0}
+  .visor.solta{outline:3px dashed var(--verde);outline-offset:-6px}
+  .vbar{display:flex;flex-wrap:wrap;gap:8px 16px;padding:12px 16px;border-bottom:1px solid var(--linha);align-items:center;justify-content:space-between}
+  .vbar .grp{display:flex;align-items:center;gap:8px}
+  .vbar .rot{font-size:13.33px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--suave)}
+  #tela{position:relative;flex:1;min-height:0;background:var(--realce);overflow:hidden}
+  #tela canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  #rotulos{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+  .marca{position:absolute;left:0;top:0;width:0;height:0}
+  .marca .ponto{position:absolute;left:-6px;top:-6px;width:12px;height:12px;border-radius:50%;background:var(--ink);border:2px solid var(--sup)}
+  .marca .ponto.hov{background:var(--verde);border-color:var(--ink)}
+  .marca .rotulo{position:absolute;transform:translate(-50%,-150%);white-space:nowrap;background:var(--ink);color:var(--sup);font-size:13.33px;font-weight:700;padding:2px 8px;border-radius:var(--r-etiqueta);font-variant-numeric:tabular-nums}
+  .exib{position:absolute;top:12px;right:12px}
+  .exib.seg button{height:28px;padding:0 10px}
+  #dica{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);background:var(--ink);color:var(--sup);font-size:13.33px;font-weight:700;padding:4px 12px;border-radius:var(--r-etiqueta);pointer-events:none;white-space:nowrap}
+  #estado{position:absolute;right:12px;bottom:12px;font-size:12px;color:var(--suave);pointer-events:none;max-width:60%;text-align:right}
+  #vazio{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+  #vazio .cx{pointer-events:auto;text-align:center;border:2px dashed var(--linha-forte);border-radius:var(--r-cartao);padding:32px 48px;background:var(--sup);max-width:440px}
+  #vazio .cx p{margin:0 0 16px}
+  #vazio .cx .t{font-weight:700;text-transform:uppercase;letter-spacing:.4px}
+  #carregando{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--sup) 70%,transparent);z-index:5}
+  #carregando .cx{background:var(--sup);border:1px solid var(--linha-forte);border-radius:var(--r-cartao);padding:24px;width:min(420px,80%)}
+  .barra{height:8px;background:var(--cab-tabela);border-radius:var(--r-etiqueta);overflow:hidden;margin-top:12px}
+  .barra i{display:block;height:100%;width:0;background:var(--verde);transition:width .2s}
+  /* painel direito */
+  .painel{overflow:auto;display:flex;flex-direction:column;gap:24px;min-height:0;padding-right:2px}
+  .escopo{font-size:13.33px;color:var(--suave);margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .restab{border-collapse:collapse;width:100%}
+  .restab td{padding:6px 0;border-bottom:1px solid var(--linha);vertical-align:top}
+  .restab td:last-child{text-align:right;font-variant-numeric:tabular-nums;font-weight:700;white-space:nowrap}
+  .restab td.grande{font-size:20px;line-height:26px}
+  .alerta{background:var(--alerta-f);border:1px solid var(--alerta-b);border-radius:var(--r-etiqueta);padding:8px 12px;font-size:13.33px;line-height:18px;margin:12px 0 0}
+  .pend{border-left:6px solid var(--verde);padding:4px 12px;font-size:13.33px;margin:0 0 12px}
+  .item{border-bottom:1px solid var(--linha);padding:8px 0}
+  .it-t{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+  .it-t .val{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .it-d{font-size:13.33px;line-height:18px;color:var(--suave)}
+  .total{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:12px;padding:12px 16px;border:1px solid var(--linha-forte);border-radius:var(--r-cartao)}
+  .total span{color:var(--suave);font-size:13.33px}.total b{font-size:18px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  table.lista{border-collapse:collapse;width:100%;font-size:13.33px;line-height:18px;table-layout:fixed}
+  table.lista th{background:var(--cab-tabela);text-align:left;padding:6px;font-weight:700;border-bottom:1px solid var(--linha)}
+  table.lista td{padding:6px;border-bottom:1px solid var(--linha);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  table.lista .n{text-align:right;font-variant-numeric:tabular-nums;width:46%}
+  /* modal e aviso */
+  .modal{position:fixed;inset:0;background:rgba(28,27,27,.6);display:flex;align-items:center;justify-content:center;z-index:10;padding:24px}
+  .modal .caixa{background:var(--sup);border:1px solid var(--ink);border-radius:var(--r-cartao);padding:24px;max-width:720px;max-height:100%;overflow:auto}
+  .sobre p,.sobre li{line-height:22px;margin:0 0 8px}
+  .sobre ul{margin:0 0 8px;padding-left:20px}
+  .sobre h3{font-size:14.67px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;margin:16px 0 4px}
+  .toast{position:fixed;right:24px;bottom:24px;background:var(--ink);color:var(--sup);padding:12px 16px;border-radius:var(--r-controle);opacity:0;transition:opacity .3s;pointer-events:none;z-index:11;max-width:420px}
+  .toast.vis{opacity:1}
+</style>
+</head>
+<body>
+<div class="app">
+<aside class="lateral" id="lateral">
+  <div class="lat-logo">{{LOGO_CLARA}}{{LOGO_ESCURA}}</div>
+  <div class="lat-bloco">
+    <div class="lat-grupo">Arquivo</div>
+    <button class="b prim larga" id="bt-abrir">Abrir arquivo</button>
+    <input type="file" id="arq" class="oculto" accept=".step,.stp,.iges,.igs,.brep,.brp">
+    <div class="lin"><label for="qualidade">Precisão da malha</label>
+      <select id="qualidade"><option value="rapida">Rápida</option><option value="normal">Normal</option><option value="alta">Alta</option></select></div>
+  </div>
+  <div class="lat-arv">
+    <div class="arv-topo"><div class="lat-grupo">Estrutura</div><button class="acao" id="bt-arv-todos" aria-expanded="true" title="Recolher ou expandir todos os conjuntos da estrutura">Recolher tudo</button></div>
+    <div class="arv-busca"><label for="busca">Pesquisar</label><input type="search" id="busca" placeholder="Nome do corpo ou conjunto" autocomplete="off" spellcheck="false"><div id="busca-info" class="nota oculto" role="status"></div></div>
+    <div class="fer" role="group" aria-label="Visibilidade dos corpos">
+      <button id="bt-mostrar" title="Voltar a mostrar todos os corpos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1.5 12s3.8-7 10.5-7 10.5 7 10.5 7-3.8 7-10.5 7S1.5 12 1.5 12z"/><circle cx="12" cy="12" r="3.2"/></svg><span>Mostrar tudo</span></button>
+      <button id="bt-ocultar" title="Ocultar os corpos selecionados" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1.5 12s3.8-7 10.5-7 10.5 7 10.5 7-3.8 7-10.5 7S1.5 12 1.5 12z"/><circle cx="12" cy="12" r="3.2"/><path d="M4 3.5l16 17"/></svg><span>Ocultar seleção</span></button>
+      <button id="bt-isolar" title="Mostrar só os corpos selecionados" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 8.5v-5h5M15.5 3.5h5v5M20.5 15.5v5h-5M8.5 20.5h-5v-5"/><rect x="8.5" y="8.5" width="7" height="7"/></svg><span>Isolar seleção</span></button>
+    </div>
+    <div id="arvore" aria-label="Estrutura do modelo"></div>
+  </div>
+  <nav class="lat-sobre" aria-label="Informações"><button id="bt-sobre">Sobre o Visualizador</button></nav>
+  <div class="lat-rodape">Visualizador STEP · <span id="versao-lat"></span></div>
+</aside>
+<div class="corpo">
+<header class="topo">
+  <div class="topo-esq">
+    <div class="topo-logo">{{LOGO_CLARA}}{{LOGO_ESCURA}}</div>
+    <div class="topo-tit"><div class="trilha">Visualizador STEP / <span id="trilha-arq">nenhum arquivo aberto</span></div><h1 id="titulo">Visualizador STEP</h1></div>
+  </div>
+  <div class="topo-dir"><button class="b tema" id="bt-tema" aria-pressed="false">Tema escuro</button><span id="versao"></span></div>
+</header>
+<main>
+  <section class="card visor" id="visor" aria-label="Visor 3D">
+    <div class="vbar">
+      <div class="grp"><span class="rot">Medir</span>
+        <div class="seg" id="modos">
+          <button class="ativo" data-modo="corpo" aria-pressed="true">Corpo</button><button data-modo="distancia" aria-pressed="false">Distância</button><button data-modo="aresta" aria-pressed="false">Aresta</button><button data-modo="area" aria-pressed="false">Área</button><button data-modo="angulo" aria-pressed="false">Ângulo</button>
+        </div></div>
+      <div class="grp"><span class="rot">Vista</span>
+        <div class="seg" id="vistas">
+          <button data-vista="iso">Iso</button><button data-vista="frente">Frente</button><button data-vista="tras">Trás</button><button data-vista="esq">Esq.</button><button data-vista="dir">Dir.</button><button data-vista="topo">Topo</button><button data-vista="base">Base</button><button data-vista="enq" title="Enquadrar (tecla F)">Enquadrar</button>
+        </div></div>
+    </div>
+    <div id="tela">
+      <div id="rotulos"></div>
+      <div class="seg exib" aria-label="Exibição">
+        <button id="bt-arestas" aria-pressed="true">Arestas</button><button id="bt-persp" aria-pressed="false">Perspectiva</button><button id="bt-transp" aria-pressed="false">Transparente</button><button id="bt-vertical" title="Eixo vertical do modelo">Vertical: Y</button>
+      </div>
+      <div id="resumo" class="oculto" role="status"></div>
+      <div id="dica" class="oculto"></div>
+      <div id="estado"></div>
+      <div id="vazio"><div class="cx"><p class="t">Nenhum arquivo aberto</p><p>Arraste um arquivo STEP para esta área ou use o botão abaixo. O arquivo é lido neste computador; nada é enviado para a internet.</p><button class="b prim" id="bt-abrir2">Abrir arquivo</button></div></div>
+      <div id="carregando" class="oculto"><div class="cx"><b id="carga-txt">Abrindo…</b><div class="barra"><i id="carga-barra"></i></div></div></div>
+    </div>
+  </section>
+  <aside class="painel" id="painel" aria-label="Resultados">
+    <div class="card">
+      <h2>Propriedades</h2>
+      <div class="duas">
+        <div class="lin"><label for="material">Densidade padrão</label><select id="material"></select></div>
+        <div class="lin"><label for="dens">kg/m³</label><input type="text" id="dens" class="num" inputmode="decimal"></div>
+      </div>
+      <label class="marcar oculto" id="lin-usar-mat"><input type="checkbox" id="usar-mat" checked><span>Usar os materiais do arquivo</span></label>
+      <p id="mat-info" class="nota oculto" role="status"></p>
+      <div id="props"></div>
+    </div>
+    <div class="card">
+      <div class="card-topo"><h2>Medição</h2><div><button class="acao" id="bt-copiar">Copiar</button><button class="acao" id="bt-limpar">Limpar</button></div></div>
+      <div id="medicao"></div>
+    </div>
+  </aside>
+</main>
+</div>
+<button class="alca alca-esq" id="bt-lateral" aria-controls="lateral" aria-expanded="true"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1.5L3.5 6 8 10.5"/></svg></button>
+<button class="alca alca-dir" id="bt-painel" aria-controls="painel" aria-expanded="true"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 1.5L8.5 6 4 10.5"/></svg></button>
+</div>
+
+<div class="modal oculto" id="modal-sobre" role="dialog" aria-modal="true" aria-labelledby="t-sobre">
+  <div class="caixa sobre">
+    <div class="card-topo"><h2 id="t-sobre" style="font-size:14.67px;text-transform:uppercase;letter-spacing:.4px;margin:0">Sobre o Visualizador STEP</h2><button class="b" id="bt-fechar-sobre">Fechar</button></div>
+    <p id="versao-sobre" class="nota"></p>
+    <p>Ferramenta de uso interno da SATUS para abrir arquivos STEP (.step, .stp), IGES e BREP, medir distâncias, arestas, ângulos e áreas e estimar o peso. É um arquivo único: abre no navegador (Edge ou Chrome), sem instalação e sem internet. O modelo é lido neste computador e não é enviado a lugar algum.</p>
+    <h3>Como os valores são calculados</h3>
+    <ul>
+      <li>O arquivo é convertido em uma malha de triângulos. Volume, área e centro de gravidade saem dessa malha, não da geometria exata do CAD.</li>
+      <li>Faces planas, arestas retas, raios e diâmetros de círculos e arcos são exatos.</li>
+      <li>Superfícies curvas têm erro que depende da precisão da malha. Erro de volume medido contra o kernel CAD exato: em peças de teste (duto cilíndrico, cone e esfera), Rápida até 2,7%, Normal até 0,2% e Alta até 0,05%; em duto de chapa Ø 2500, 0,04% na Normal; em seis arquivos STEP de referência (CAx-IF), de 0,001% a 0,07% na Normal.</li>
+      <li>Peso = volume × densidade de cada corpo. A densidade vem do material gravado no arquivo STEP, por peça, quando o CAD de origem a exporta; os corpos sem material usam a densidade padrão informada no painel. A tabela Materiais mostra o que foi importado. O centro de gravidade é ponderado pela massa.</li>
+      <li>Corpos de superfície aberta (sem volume fechado) não entram no volume nem no peso.</li>
+      <li>Para valor contratual ou de fabricação, confirme no CAD de origem.</li>
+    </ul>
+    <h3>Comandos</h3>
+    <ul>
+      <li>Girar: botão esquerdo. Deslocar: botão direito ou do meio. Zoom: roda do mouse. Enquadrar: tecla F. Cancelar: Esc.</li>
+      <li>Barras laterais: a seta em cada borda recolhe ou expande a barra daquele lado e amplia o visor; a tecla B alterna as duas de uma vez. Com o painel oculto, o resultado atual aparece no canto superior esquerdo do visor.</li>
+      <li>Estrutura: "Recolher tudo" e "Expandir tudo" fecham ou abrem todos os conjuntos. A pesquisa filtra por nome, sem diferenciar maiúsculas e acentos; Enter seleciona os corpos encontrados.</li>
+      <li>Distância captura vértice, ponto médio, centro de círculo e face plana (distância perpendicular).</li>
+      <li>Em Corpo, Aresta e Área cada clique soma à seleção; clique de novo para retirar.</li>
+    </ul>
+    <h3>Limites conhecidos</h3>
+    <ul>
+      <li>A leitura é mais lenta que a de um CAD: no ambiente de teste, um STEP de 32 MB com 1.000 corpos levou cerca de 1 minuto. Arquivos de centenas de MB podem levar vários minutos ou não abrir, por limite de memória do navegador.</li>
+      <li>Não edita nem salva o modelo; não mede distância mínima entre superfícies curvas.</li>
+    </ul>
+    <h3>Componentes de terceiros</h3>
+    <p>occt-import-js e Open CASCADE Technology (LGPL 2.1), three.js e three-mesh-bvh (MIT), fonte Figtree (SIL OFL 1.1). Identidade visual conforme o Manual de Marca STS-SG-MN-003.</p>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script id="d-occt" type="application/octet-stream">{{B64_OCCT}}</script>
+<script id="d-core" type="application/octet-stream">{{B64_CORE}}</script>
+<script id="d-wasm" type="application/octet-stream">{{B64_WASM}}</script>
+<script>{{APP_JS}}</script>
+</body>
+</html>

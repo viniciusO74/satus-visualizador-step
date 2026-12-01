@@ -1,0 +1,874 @@
+/* SATUS Visualizador STEP - interface e visor 3D */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
+
+const APP = { nome: 'Visualizador STEP', versao: '1.3.1', data: '01/12/2026' };
+const $ = (id) => document.getElementById(id);
+const V3 = THREE.Vector3;
+
+/* ---------------- preferências (por navegador) ---------------- */
+const prefs = {
+  ler(k, pad) { try { const v = localStorage.getItem('satus-step-' + k); return v === null ? pad : v; } catch (e) { return pad; } },
+  gravar(k, v) { try { localStorage.setItem('satus-step-' + k, String(v)); } catch (e) { /* sem armazenamento: segue em memória */ } }
+};
+
+/* ---------------- formatação ---------------- */
+const nf = (v, d = 2) => { if (!isFinite(v)) return '–'; if (Math.abs(v) < 0.5 * Math.pow(10, -d)) v = 0; return v.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d }); };
+const fMM = (v) => nf(v, 2) + ' mm';
+function fVol(mm3) {
+  if (mm3 >= 1e8) return nf(mm3 / 1e9, 4) + ' m³';
+  if (mm3 >= 1e5) return nf(mm3 / 1e6, 3) + ' dm³';
+  return nf(mm3 / 1e3, 3) + ' cm³';
+}
+function fArea(mm2) { return mm2 >= 1e5 ? nf(mm2 / 1e6, 4) + ' m²' : nf(mm2, 2) + ' mm²'; }
+function fPeso(kg) { if (kg >= 1000) return nf(kg, 1) + ' kg (' + nf(kg / 1000, 3) + ' t)'; if (kg < 1) return nf(kg * 1000, 1) + ' g'; return nf(kg, kg < 10 ? 3 : 2) + ' kg'; }
+const fAng = (rad) => nf(rad * 180 / Math.PI, 2) + '°';
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function lerNumero(txt) { const v = parseFloat(String(txt).trim().replace(/\./g, '').replace(',', '.')); return isFinite(v) ? v : NaN; }
+
+/* ---------------- estado ---------------- */
+const E = {
+  corpos: [], raiz: null, arquivo: null, qualidade: prefs.ler('qualidade', 'normal'),
+  modo: 'corpo', vertical: prefs.ler('vertical', 'Y'), persp: false, arestas: true, transp: false,
+  dens: lerNumero(prefs.ler('dens', '7850')) || 7850,
+  selArestas: [], selFaces: [], medDist: [], medAng: [], pend: null, hover: null,
+  centro: new V3(), raio: 1000, carregando: false,
+  lateral: prefs.ler('lateral', '1') !== '0', painel: prefs.ler('painel', '1') !== '0',
+  usarMat: prefs.ler('usarmat', '1') !== '0', materiais: null
+};
+
+/* ---------------- cena ---------------- */
+const tela = $('tela');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.autoClear = false;
+tela.insertBefore(renderer.domElement, tela.firstChild);
+const cena = new THREE.Scene();
+const grupoCorpos = new THREE.Group(), grupoMed = new THREE.Group(), grupoHover = new THREE.Group();
+cena.add(grupoCorpos, grupoMed, grupoHover);
+cena.add(new THREE.HemisphereLight(0xffffff, 0x8a8a8a, 1.15));
+const luz = new THREE.DirectionalLight(0xffffff, 1.9);
+cena.add(luz, luz.target);
+const camO = new THREE.OrthographicCamera(-1, 1, 1, -1, -1e6, 1e6);
+const camP = new THREE.PerspectiveCamera(32, 1, 1, 1e7);
+let cam = camO, ctrl = null;
+const raycaster = new THREE.Raycaster();
+raycaster.firstHitOnly = true;
+
+const CORES = { claro: {}, escuro: {} };
+function corTema() {
+  const esc2 = document.documentElement.dataset.tema === 'escuro';
+  return {
+    fundo: esc2 ? 0x232121 : 0xF4F5F2, aresta: esc2 ? 0x0E0D0D : 0x231F20, opAresta: esc2 ? 0.9 : 0.55,
+    realce: esc2 ? 0xA9C18A : 0x6F8259, hover: esc2 ? 0xD5E6BF : 0xA9C18A, medida: esc2 ? 0xFFFFFF : 0x231F20
+  };
+}
+const matAresta = new THREE.LineBasicMaterial({ color: 0x231F20, transparent: true, opacity: 0.55 });
+const matsLinha = [];
+function matLinha(cor, larg) {
+  const m = new LineMaterial({ color: cor, linewidth: larg, depthTest: false, transparent: true });
+  m.resolution.set(tela.clientWidth || 1, tela.clientHeight || 1);
+  matsLinha.push(m); return m;
+}
+const matFaceSel = new THREE.MeshBasicMaterial({ color: 0x6F8259, transparent: true, opacity: 0.75, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, depthWrite: false });
+const matFaceHover = new THREE.MeshBasicMaterial({ color: 0xA9C18A, transparent: true, opacity: 0.55, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, depthWrite: false });
+let matLinhaSel, matLinhaHover, matLinhaMed;
+
+/* triedro de eixos */
+const cenaEixos = new THREE.Scene(), camEixos = new THREE.OrthographicCamera(-1.5, 1.5, 1.5, -1.5, 0.1, 20);
+function rotuloEixo(txt, cor) {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'); g.font = '700 44px Figtree, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = cor; g.fillText(txt, 32, 34);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false })); s.scale.set(0.5, 0.5, 1); return s;
+}
+[['X', '#C0392B', [1, 0, 0]], ['Y', '#2E8B3D', [0, 1, 0]], ['Z', '#2A62C9', [0, 0, 1]]].forEach(([t, cor, d]) => {
+  const dir = new V3(...d);
+  cenaEixos.add(new THREE.ArrowHelper(dir, new V3(), 1, cor, 0.28, 0.16));
+  const r = rotuloEixo(t, cor); r.position.copy(dir.multiplyScalar(1.28)); cenaEixos.add(r);
+});
+
+let pedido = false;
+function pedir() { if (!pedido) { pedido = true; requestAnimationFrame(desenhar); } }
+function desenhar() {
+  pedido = false;
+  const w = tela.clientWidth, h = tela.clientHeight;
+  if (!w || !h) return;
+  ajustarPlanos();
+  const dir = new V3().subVectors(cam.position, ctrl.target).normalize();
+  const lado = new V3().crossVectors(cam.up, dir).normalize();
+  luz.position.copy(ctrl.target).addScaledVector(dir, 10).addScaledVector(lado, -3).addScaledVector(cam.up, 4);
+  luz.target.position.copy(ctrl.target);
+  renderer.setViewport(0, 0, w, h); renderer.setScissorTest(false);
+  renderer.clear();
+  renderer.render(cena, cam);
+  // triedro no canto inferior esquerdo
+  const t = 96;
+  camEixos.position.copy(dir).multiplyScalar(5); camEixos.up.copy(cam.up); camEixos.lookAt(0, 0, 0);
+  renderer.clearDepth();
+  renderer.setViewport(8, 8, t, t);
+  renderer.render(cenaEixos, camEixos);
+  renderer.setViewport(0, 0, w, h);
+  posicionarMarcas();
+}
+
+function ajustarPlanos() {
+  if (cam === camP) {
+    const d = cam.position.distanceTo(E.centro), R = E.raio;
+    cam.near = Math.max((d - R * 1.5) * 0.5, (d + R) / 5000, 0.01); cam.far = d + R * 3; cam.updateProjectionMatrix();
+  }
+}
+function redimensionar() {
+  const w = tela.clientWidth, h = tela.clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h, false);
+  const asp = w / h;
+  camP.aspect = asp; camP.updateProjectionMatrix();
+  const hh = camO.top; camO.left = -hh * asp; camO.right = hh * asp; camO.updateProjectionMatrix();
+  matsLinha.forEach((m) => m.resolution.set(w, h));
+  pedir();
+}
+new ResizeObserver(redimensionar).observe(tela);
+
+function criarControles() {
+  const alvo = ctrl ? ctrl.target.clone() : new V3();
+  if (ctrl) ctrl.dispose();
+  const up = E.vertical === 'Z' ? new V3(0, 0, 1) : new V3(0, 1, 0);
+  camO.up.copy(up); camP.up.copy(up);
+  ctrl = new OrbitControls(cam, renderer.domElement);
+  ctrl.enableDamping = false; ctrl.zoomToCursor = true; ctrl.rotateSpeed = 0.9; ctrl.zoomSpeed = 1.4;
+  ctrl.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+  ctrl.target.copy(alvo);
+  ctrl.addEventListener('change', pedir);
+  ctrl.update();
+}
+const DIRS = {
+  Y: { iso: [1, 0.8, 1], frente: [0, 0, 1], tras: [0, 0, -1], dir: [1, 0, 0], esq: [-1, 0, 0], topo: [0, 1, 1e-4], base: [0, -1, 1e-4] },
+  Z: { iso: [1, -1, 0.8], frente: [0, -1, 0], tras: [0, 1, 0], dir: [1, 0, 0], esq: [-1, 0, 0], topo: [0, -1e-4, 1], base: [0, -1e-4, -1] }
+};
+function caixaVisivel() {
+  const b = new THREE.Box3();
+  E.corpos.forEach((c) => { if (c.visivel) b.union(c.caixa); });
+  if (b.isEmpty()) E.corpos.forEach((c) => b.union(c.caixa));
+  return b;
+}
+function enquadrar(nomeVista) {
+  const b = caixaVisivel();
+  if (b.isEmpty()) { b.set(new V3(-500, -500, -500), new V3(500, 500, 500)); }
+  const esf = b.getBoundingSphere(new THREE.Sphere());
+  E.centro.copy(esf.center); E.raio = Math.max(esf.radius, 1e-3);
+  let dir;
+  if (nomeVista) dir = new V3(...DIRS[E.vertical][nomeVista]).normalize();
+  else dir = new V3().subVectors(cam.position, ctrl.target).normalize();
+  if (!isFinite(dir.x) || dir.lengthSq() < 0.5) dir = new V3(...DIRS[E.vertical].iso).normalize();
+  const R = E.raio, w = tela.clientWidth || 1, h = tela.clientHeight || 1, asp = w / h;
+  ctrl.target.copy(esf.center);
+  const hh = R * 1.08 / Math.min(1, asp);
+  camO.top = hh; camO.bottom = -hh; camO.left = -hh * asp; camO.right = hh * asp; camO.zoom = 1;
+  camO.near = -R * 60; camO.far = R * 60;
+  camO.position.copy(esf.center).addScaledVector(dir, R * 6); camO.updateProjectionMatrix();
+  const dP = R * 1.08 / Math.sin(THREE.MathUtils.degToRad(camP.fov / 2)) / Math.min(1, asp);
+  camP.position.copy(esf.center).addScaledVector(dir, dP);
+  ctrl.update(); pedir();
+}
+function trocarProjecao(persp) {
+  if (persp === (cam === camP)) return;
+  const dir = new V3().subVectors(cam.position, ctrl.target).normalize();
+  const tg = Math.tan(THREE.MathUtils.degToRad(camP.fov / 2));
+  if (persp) {
+    const d = (camO.top / camO.zoom) / tg;
+    camP.position.copy(ctrl.target).addScaledVector(dir, d); cam = camP;
+  } else {
+    const d = camP.position.distanceTo(ctrl.target);
+    camO.zoom = camO.top / (d * tg); camO.position.copy(ctrl.target).addScaledVector(dir, E.raio * 6); camO.updateProjectionMatrix(); cam = camO;
+  }
+  E.persp = persp; criarControles(); pedir();
+}
+
+/* ---------------- marcas e rótulos (HTML sobre o visor) ---------------- */
+const camadaMarcas = $('rotulos');
+const marcas = [];
+function novaMarca(pos, classe, txt, grupo) {
+  const el = document.createElement('div'); el.className = 'marca';
+  const in1 = document.createElement('span'); in1.className = classe; if (txt) in1.textContent = txt; el.appendChild(in1);
+  camadaMarcas.appendChild(el);
+  const m = { el, pos: pos.clone(), grupo }; marcas.push(m); return m;
+}
+function removerMarcas(grupo) {
+  for (let i = marcas.length - 1; i >= 0; i--) if (marcas[i].grupo === grupo) { marcas[i].el.remove(); marcas.splice(i, 1); }
+}
+function paraTela(v) {
+  const p = v.clone().project(cam), w = tela.clientWidth, h = tela.clientHeight;
+  return { x: (p.x * 0.5 + 0.5) * w, y: (-p.y * 0.5 + 0.5) * h, z: p.z };
+}
+function posicionarMarcas() {
+  for (const m of marcas) {
+    const p = paraTela(m.pos);
+    const fora = p.z > 1 || p.z < -1;
+    m.el.style.display = fora ? 'none' : '';
+    m.el.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px)`;
+  }
+}
+
+/* ---------------- carga do arquivo ---------------- */
+function b64Bytes(id) {
+  const s = atob($(id).textContent.trim()), n = s.length, u = new Uint8Array(n);
+  for (let i = 0; i < n; i++) u[i] = s.charCodeAt(i);
+  return u;
+}
+let worker = null, wasmEnviado = false, textoNucleo = null, wasmBytes = null;
+function prepararNucleo() {
+  if (textoNucleo) return;
+  const dec = new TextDecoder('utf-8');
+  textoNucleo = dec.decode(b64Bytes('d-occt')) + '\n;' + dec.decode(b64Bytes('d-core'));
+  wasmBytes = b64Bytes('d-wasm');
+}
+function processarArquivo(bytes, nome, qualidade, progresso) {
+  prepararNucleo();
+  return new Promise((ok, falha) => {
+    let viaPagina = false;
+    try {
+      if (!worker) { worker = new Worker(URL.createObjectURL(new Blob([textoNucleo], { type: 'text/javascript' }))); wasmEnviado = false; }
+    } catch (e) { viaPagina = true; }
+    if (viaPagina) {
+      try {
+        if (!window.SATUS_STEP) (0, eval)(textoNucleo);
+        window.SATUS_STEP.processar(bytes, nome, qualidade, wasmBytes, progresso).then(ok, falha);
+      } catch (e) { falha(e); }
+      return;
+    }
+    worker.onmessage = (ev) => {
+      const d = ev.data;
+      if (d.tipo === 'progresso') progresso(d.txt, d.fr);
+      else if (d.tipo === 'ok') ok(d.res);
+      else falha(new Error(d.msg));
+    };
+    worker.onerror = (ev) => { worker = null; falha(new Error(ev.message || 'Falha no processamento do arquivo.')); };
+    worker.postMessage({ bytes, nome, qualidade, wasm: wasmEnviado ? null : wasmBytes });
+    wasmEnviado = true;
+  });
+}
+function progresso(txt, fr) {
+  $('carregando').classList.remove('oculto');
+  $('carga-txt').textContent = txt;
+  $('carga-barra').style.width = Math.round((fr || 0) * 100) + '%';
+}
+async function abrirArquivo(file) {
+  if (E.carregando) return;
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (!['step', 'stp', 'iges', 'igs', 'brep', 'brp'].includes(ext)) { aviso('Formato não suportado. Use STEP (.step, .stp), IGES ou BREP.'); return; }
+  E.carregando = true;
+  progresso('Abrindo ' + file.name + '…', 0.02);
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    E.arquivo = { nome: file.name, bytes, tamanho: file.size };
+    await carregar();
+  } catch (e) { aviso('Não foi possível abrir o arquivo: ' + (e.message || e)); }
+  E.carregando = false; $('carregando').classList.add('oculto');
+}
+async function carregar() {
+  const a = E.arquivo; if (!a) return;
+  const t0 = performance.now();
+  const res = await processarArquivo(a.bytes, a.nome, E.qualidade, progresso);
+  progresso('Montando a cena…', 1);
+  await new Promise((r) => setTimeout(r, 20));
+  montarCena(res);
+  $('titulo').textContent = a.nome; $('trilha-arq').textContent = a.nome;
+  document.title = a.nome + ' · SATUS Visualizador STEP';
+  $('vazio').classList.add('oculto');
+  const nTri = E.corpos.reduce((s, c) => s + c.d.nTri, 0);
+  $('estado').textContent = `${E.corpos.length} corpo(s) · ${nTri.toLocaleString('pt-BR')} triângulos · ${nf(a.tamanho / 1048576, 1)} MB · aberto em ${nf((performance.now() - t0) / 1000, 1)} s`;
+}
+
+function limparCena() {
+  E.corpos.forEach((c) => { c.mesh.geometry.disposeBoundsTree && c.mesh.geometry.boundsTree && c.mesh.geometry.disposeBoundsTree(); c.mesh.geometry.dispose(); c.mesh.material.dispose(); c.linhas.geometry.dispose(); });
+  grupoCorpos.clear(); E.corpos = [];
+  limparMedicoes(true);
+}
+const COR_PADRAO = [0.74, 0.76, 0.78];
+function montarCena(res) {
+  limparCena();
+  const cTmp = new THREE.Color();
+  res.malhas.forEach((m, i) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3));
+    g.setIndex(new THREE.BufferAttribute(m.idx, 1));
+    if (m.nor) g.setAttribute('normal', new THREE.BufferAttribute(m.nor, 3)); else g.computeVertexNormals();
+    const base = m.cor || COR_PADRAO;
+    const mat = new THREE.MeshStandardMaterial({ metalness: 0.15, roughness: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+    if (m.fCor) {
+      const cores = new Float32Array(m.pos.length);
+      for (let t = 0; t < m.nTri; t++) {
+        const f = m.triFace[t]; let r = base[0], gg = base[1], b = base[2];
+        if (f < m.nFaces && m.fCor[3 * f] >= 0) { r = m.fCor[3 * f]; gg = m.fCor[3 * f + 1]; b = m.fCor[3 * f + 2]; }
+        cTmp.setRGB(r, gg, b, THREE.SRGBColorSpace);
+        for (let k = 0; k < 3; k++) { const v = 3 * m.idx[3 * t + k]; cores[v] = cTmp.r; cores[v + 1] = cTmp.g; cores[v + 2] = cTmp.b; }
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(cores, 3)); mat.vertexColors = true;
+    } else mat.color.setRGB(base[0], base[1], base[2], THREE.SRGBColorSpace);
+    const mesh = new THREE.Mesh(g, mat);
+    const gl = new THREE.BufferGeometry(); gl.setAttribute('position', new THREE.BufferAttribute(m.linhas, 3));
+    const linhas = new THREE.LineSegments(gl, matAresta); linhas.visible = E.arestas;
+    const corpo = {
+      id: i, nome: m.nome || 'Corpo ' + (i + 1), d: m, mesh, linhas, visivel: true, sel: false, linhaArv: null, faceCad: null,
+      caixa: new THREE.Box3(new V3(...m.min), new V3(...m.max))
+    };
+    mesh.userData.corpo = corpo;
+    grupoCorpos.add(mesh, linhas);
+    E.corpos.push(corpo);
+  });
+  E.raiz = res.raiz; E.materiais = res.materiais || null;
+  infoMateriais();
+  aplicarTransparencia();
+  montarArvore();
+  enquadrar('iso');
+  atualizarPropriedades(); desenharPainel();
+  // árvores de aceleração de clique, em segundo plano
+  const fila = E.corpos.filter((c) => c.d.nTri > 1500).sort((a, b) => b.d.nTri - a.d.nTri);
+  (function passo() {
+    const t = performance.now();
+    while (fila.length && performance.now() - t < 12) { const c = fila.shift(); if (E.corpos.includes(c)) c.mesh.geometry.computeBoundsTree({ indirect: true }); } // indirect: não reordena os triângulos (a face de cada triângulo depende da ordem)
+    if (fila.length) setTimeout(passo, 0);
+  })();
+}
+function aplicarTransparencia() {
+  E.corpos.forEach((c) => { c.mesh.material.transparent = E.transp; c.mesh.material.opacity = E.transp ? 0.35 : 1; c.mesh.material.depthWrite = !E.transp; c.mesh.material.needsUpdate = true; });
+  pedir();
+}
+
+/* ---------------- árvore ---------------- */
+function montarArvore() {
+  const cx = $('arvore'); cx.innerHTML = '';
+  if (!E.raiz) return;
+  const usados = new Set();
+  function no(n, nivel, pai) {
+    const filhos = n.children || [], ms = n.meshes || [];
+    if (!filhos.length && ms.length === 1) { folha(ms[0], n.name, nivel, pai); return; }
+    if (!filhos.length && !ms.length) return;
+    let alvo = pai, nv = nivel;
+    const pular = nivel === 0 && !n.name && filhos.length + ms.length === 1 || (nivel === 0 && !n.name);
+    if (!pular) {
+      const li = document.createElement('div'); li.className = 'no'; li.dataset.nome = n.name || 'Conjunto';
+      li.innerHTML = `<div class="lin-arv" style="padding-left:${4 + nivel * 14}px"><button class="abre" aria-label="Recolher ou expandir" aria-expanded="true">▾</button><input type="checkbox" checked aria-label="Mostrar ou ocultar"><span class="nm" title="${esc(n.name || 'Conjunto')}">${esc(n.name || 'Conjunto')}</span></div><div class="filhos"></div>`;
+      pai.appendChild(li); alvo = li.querySelector('.filhos'); nv = nivel + 1;
+      const lin = li.querySelector('.lin-arv');
+      lin.querySelector('.abre').onclick = (ev) => { const f = alvo.classList.toggle('oculto'); ev.currentTarget.textContent = f ? '▸' : '▾'; ev.currentTarget.setAttribute('aria-expanded', String(!f)); };
+      lin.querySelector('input').onchange = (ev) => { corposDe(li).forEach((c) => visibilidade(c, ev.target.checked)); li.querySelectorAll('input').forEach((i) => { i.checked = ev.target.checked; }); pedir(); atualizarPropriedades(); };
+      lin.querySelector('.nm').onclick = () => { const cs = corposDe(li); const todos = cs.every((c) => c.sel); cs.forEach((c) => marcarCorpo(c, !todos)); aposSelecao(); };
+    }
+    ms.forEach((mi) => folha(mi, null, nv, alvo));
+    filhos.forEach((f) => no(f, nv, alvo));
+  }
+  function folha(mi, nome, nivel, pai) {
+    const c = E.corpos[mi]; if (!c || usados.has(mi)) return; usados.add(mi);
+    if (nome) c.nome = nome; else if (!c.d.nome) c.nome = 'Corpo ' + (mi + 1);
+    const li = document.createElement('div'); li.className = 'no folha'; li.dataset.corpo = mi; li.dataset.nome = c.nome;
+    li.innerHTML = `<div class="lin-arv" style="padding-left:${4 + nivel * 14}px"><span class="abre vaz"></span><input type="checkbox" checked aria-label="Mostrar ou ocultar"><span class="nm" title="${esc(c.nome)}">${esc(c.nome)}</span></div>`;
+    pai.appendChild(li); c.linhaArv = li.querySelector('.lin-arv');
+    li.querySelector('input').onchange = (ev) => { visibilidade(c, ev.target.checked); pedir(); atualizarPropriedades(); };
+    li.querySelector('.nm').onclick = () => { marcarCorpo(c, !c.sel); aposSelecao(); };
+  }
+  function corposDe(li) { return Array.from(li.querySelectorAll('.folha')).map((f) => E.corpos[+f.dataset.corpo]); }
+  no(E.raiz, 0, cx);
+  E.corpos.forEach((c, i) => { if (!usados.has(i)) folha(i, null, 0, cx); });
+  $('busca').value = ''; filtrarArvore(); rotuloArvore(true);
+}
+/* recolher ou expandir todos os conjuntos */
+function rotuloArvore(aberta) { const b = $('bt-arv-todos'); b.textContent = aberta ? 'Recolher tudo' : 'Expandir tudo'; b.setAttribute('aria-expanded', String(aberta)); }
+function abrirArvore(aberta) {
+  const arv = $('arvore'), raizUnica = arv.children.length === 1 ? arv.children[0] : null;   // raiz única fica aberta: mostra a lista de conjuntos
+  document.querySelectorAll('#arvore .no:not(.folha)').forEach((no) => {
+    const ab = aberta || no === raizUnica;
+    no.querySelector(':scope > .filhos').classList.toggle('oculto', !ab);
+    const b = no.querySelector(':scope > .lin-arv .abre'); b.textContent = ab ? '▾' : '▸'; b.setAttribute('aria-expanded', String(ab));
+  });
+  rotuloArvore(aberta);
+}
+/* pesquisa na estrutura: sem diferenciar maiúsculas e acentos */
+const semAcento = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function filtrarArvore() {
+  const q = semAcento($('busca').value.trim()), arv = $('arvore'), info = $('busca-info');
+  arv.classList.toggle('filtrando', !!q);
+  let n = 0;
+  const visita = (no, paiCasa) => {
+    const casa = paiCasa || (!!q && semAcento(no.dataset.nome || '').includes(q));
+    let vis = !q;
+    if (no.classList.contains('folha')) { if (q) { vis = casa; if (vis) n++; } }
+    else { const fs = no.querySelector(':scope > .filhos').children; for (let i = 0; i < fs.length; i++) if (visita(fs[i], casa) && q) vis = true; }
+    no.classList.toggle('fora', !vis);
+    return vis;
+  };
+  for (let i = 0; i < arv.children.length; i++) visita(arv.children[i], false);
+  info.classList.toggle('oculto', !q);
+  info.textContent = q ? (n ? `${n} corpo(s) encontrado(s). Enter seleciona.` : 'Nenhum corpo encontrado.') : '';
+}
+function corposFiltrados() { return Array.from(document.querySelectorAll('#arvore .folha:not(.fora)')).map((f) => E.corpos[+f.dataset.corpo]); }
+function visibilidade(c, v) {
+  c.visivel = v; c.mesh.visible = v; c.linhas.visible = v && E.arestas;
+  if (c.linhaArv) { c.linhaArv.querySelector('input').checked = v; c.linhaArv.classList.toggle('apagado', !v); }
+}
+
+/* ---------------- seleção de corpos e propriedades ---------------- */
+function marcarCorpo(c, sel) {
+  const m = c.mesh.material;
+  if (sel && !c.corOrig) { c.corOrig = { cor: m.color.clone(), vc: m.vertexColors }; m.vertexColors = false; m.needsUpdate = true; }
+  if (sel) m.color.setHex(corTema().realce);
+  else if (c.corOrig) { m.color.copy(c.corOrig.cor); m.vertexColors = c.corOrig.vc; m.needsUpdate = true; c.corOrig = null; }
+  c.sel = sel;
+  if (c.linhaArv) c.linhaArv.classList.toggle('sel', sel);
+}
+function aposSelecao() { atualizarPropriedades(); desenharPainel(); pedir(); }
+/* densidade de cada corpo: material gravado no arquivo, quando houver e estiver ligado; senão, a densidade padrão */
+function densDe(c) { return E.usarMat && c.d.mat ? c.d.mat.dens : E.dens; }
+function pesoDe(c) { return c.d.volume / 1e9 * densDe(c); }
+function matDe(c) { return E.usarMat && c.d.mat ? { nome: c.d.mat.nome || 'Material sem nome', dens: c.d.mat.dens, arq: true } : { nome: 'Densidade padrão', dens: E.dens, arq: false }; }
+function somar(lista) {
+  const r = { n: lista.length, vol: 0, peso: 0, area: 0, abertos: 0, cg: new V3(), caixa: new THREE.Box3(), tri: 0, mats: new Map() };
+  lista.forEach((c) => {
+    r.area += c.d.area; r.caixa.union(c.caixa); r.tri += c.d.nTri;
+    if (!c.d.fechado) { r.abertos++; return; }
+    const kg = pesoDe(c), m = matDe(c), ch = (m.arq ? 'a' : 'p') + '|' + m.nome + '|' + m.dens.toFixed(3);
+    r.vol += c.d.volume; r.peso += kg;
+    if (c.d.cg) r.cg.addScaledVector(new V3(...c.d.cg), kg);          // CG ponderado pela massa
+    let g = r.mats.get(ch); if (!g) { g = { nome: m.nome, dens: m.dens, arq: m.arq, n: 0, kg: 0 }; r.mats.set(ch, g); }
+    g.n++; g.kg += kg;
+  });
+  if (r.peso > 0) r.cg.multiplyScalar(1 / r.peso); else r.cg = null;
+  return r;
+}
+function escopo() {
+  const sel = E.corpos.filter((c) => c.sel);
+  if (sel.length) return { lista: sel, txt: sel.length === 1 ? 'Seleção: ' + sel[0].nome : `Seleção: ${sel.length} corpos` };
+  const vis = E.corpos.filter((c) => c.visivel);
+  return { lista: vis, txt: vis.length === E.corpos.length ? `Modelo inteiro: ${vis.length} corpo(s)` : `Corpos visíveis: ${vis.length} de ${E.corpos.length}` };
+}
+function atualizarPropriedades() {
+  const cx = $('props');
+  const temSel = E.corpos.some((c) => c.sel); $('bt-ocultar').disabled = !temSel; $('bt-isolar').disabled = !temSel; $('bt-mostrar').disabled = !E.corpos.length;
+  if (!E.corpos.length) { cx.innerHTML = '<p class="vazio">Abra um arquivo para ver volume, peso e área.</p>'; return; }
+  const es = escopo(), s = somar(es.lista), kg = s.peso;
+  const dim = s.caixa.isEmpty() ? null : s.caixa.getSize(new V3());
+  let h = `<div class="escopo">${esc(es.txt)}</div><table class="restab">`;
+  h += `<tr><td>Peso</td><td class="grande">${s.vol > 0 ? fPeso(kg) : '–'}</td></tr>`;
+  h += `<tr><td>Volume</td><td>${s.vol > 0 ? fVol(s.vol) : '–'}</td></tr>`;
+  h += `<tr><td>Área de superfície</td><td>${fArea(s.area)}</td></tr>`;
+  h += `<tr><td>Centro de gravidade (mm)</td><td>${s.cg ? 'X ' + nf(s.cg.x, 1) + '<br>Y ' + nf(s.cg.y, 1) + '<br>Z ' + nf(s.cg.z, 1) : '–'}</td></tr>`;
+  h += `<tr><td>Caixa envolvente (mm)</td><td>${dim ? 'X ' + nf(dim.x, 1) + '<br>Y ' + nf(dim.y, 1) + '<br>Z ' + nf(dim.z, 1) : '–'}</td></tr>`;
+  h += '</table>';
+  const grupos = Array.from(s.mats.values()).sort((x, y) => y.kg - x.kg);
+  if (grupos.length > 1 || (grupos.length === 1 && grupos[0].arq)) {
+    h += '<div class="sub-t">Materiais</div><table class="lista mats"><tr><th>Material</th><th class="n">kg/m³</th><th class="n">Peso</th></tr>';
+    grupos.slice(0, 12).forEach((g) => { h += `<tr><td title="${esc(g.nome)} · ${g.n} corpo(s)">${esc(g.nome)} (${g.n})</td><td class="n">${nf(g.dens, 0)}</td><td class="n">${fPeso(g.kg)}</td></tr>`; });
+    if (grupos.length > 12) { const r = grupos.slice(12); h += `<tr><td>Outros ${r.length} materiais (${r.reduce((t, g) => t + g.n, 0)})</td><td class="n"></td><td class="n">${fPeso(r.reduce((t, g) => t + g.kg, 0))}</td></tr>`; }
+    h += '</table>';
+  }
+  if (s.abertos) h += `<p class="alerta"><b>Atenção:</b> ${s.abertos} corpo(s) com superfície aberta. Sem volume fechado, eles não entram no volume nem no peso (a área entra).</p>`;
+  cx.innerHTML = h; atualizarResumo();
+}
+
+/* ---------------- clique e captura ---------------- */
+function cadeiasDaFace(c, f) {
+  if (!c.faceCad) {
+    c.faceCad = new Map();
+    c.d.cadeias.forEach((cd, i) => {
+      [cd.f1, cd.f2].forEach((ff) => { if (ff >= 0) { let l = c.faceCad.get(ff); if (!l) { l = []; c.faceCad.set(ff, l); } l.push(i); } });
+    });
+  }
+  return c.faceCad.get(f) || [];
+}
+function raio(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  const x = ev.clientX - r.left, y = ev.clientY - r.top;
+  raycaster.setFromCamera(new THREE.Vector2((x / r.width) * 2 - 1, -(y / r.height) * 2 + 1), cam);
+  const alvos = []; E.corpos.forEach((c) => { if (c.visivel) alvos.push(c.mesh); });
+  const hits = raycaster.intersectObjects(alvos, false);
+  if (!hits.length) return null;
+  const h = hits[0], c = h.object.userData.corpo;
+  return { corpo: c, ponto: h.point.clone(), tri: h.faceIndex, face: c.d.triFace[h.faceIndex], px: x, py: y };
+}
+function maisProximoNaCadeia(cd, q) {
+  const p = cd.pts, n = p.length / 3; let melhor = Infinity, bx = 0, by = 0, bz = 0;
+  const seg = (i, j) => {
+    const ax = p[3 * i], ay = p[3 * i + 1], az = p[3 * i + 2], dx = p[3 * j] - ax, dy = p[3 * j + 1] - ay, dz = p[3 * j + 2] - az;
+    const l2 = dx * dx + dy * dy + dz * dz; let t = l2 > 0 ? ((q.x - ax) * dx + (q.y - ay) * dy + (q.z - az) * dz) / l2 : 0; t = Math.max(0, Math.min(1, t));
+    const x = ax + dx * t, y = ay + dy * t, z = az + dz * t, d = (x - q.x) ** 2 + (y - q.y) ** 2 + (z - q.z) ** 2;
+    if (d < melhor) { melhor = d; bx = x; by = y; bz = z; }
+  };
+  for (let i = 1; i < n; i++) seg(i - 1, i);
+  if (cd.fechada && n > 2) seg(n - 1, 0);
+  return new V3(bx, by, bz);
+}
+function distTela(v, h) { const p = paraTela(v); return Math.hypot(p.x - h.px, p.y - h.py); }
+function nomeCadeia(cd) { return cd.tipo === 'reta' ? 'Aresta reta' : cd.tipo === 'circulo' ? (cd.completo ? 'Círculo' : 'Arco') : 'Aresta curva'; }
+
+/* devolve o que está sob o cursor, conforme o modo ativo */
+function capturar(h) {
+  if (!h) return null;
+  const c = h.corpo, d = c.d, f = h.face;
+  if (E.modo === 'corpo') return { tipo: 'corpo', corpo: c, ponto: h.ponto, dica: c.nome + (c.d.mat && E.usarMat ? ' · ' + (c.d.mat.nome || 'material') + ' ' + nf(c.d.mat.dens, 0) + ' kg/m³' : '') };
+  const plana = f < d.nFaces && d.fPlana[f] === 1;
+  const face = () => ({
+    tipo: 'face', corpo: c, face: f, ponto: h.ponto, plana,
+    plano: plana ? { n: new V3(d.fNor[3 * f], d.fNor[3 * f + 1], d.fNor[3 * f + 2]), p: new V3(d.fPt[3 * f], d.fPt[3 * f + 1], d.fPt[3 * f + 2]) } : null,
+    dica: (plana ? 'Face plana' : 'Face curva') + ' · ' + fArea(d.fArea[f])
+  });
+  if (E.modo === 'area') return face();
+  // arestas da face sob o cursor
+  let melhor = null, dMelhor = Infinity, pMelhor = null;
+  const lista = cadeiasDaFace(c, f);
+  for (const i of lista) {
+    const cd = d.cadeias[i], q = maisProximoNaCadeia(cd, h.ponto), dt = distTela(q, h);
+    if (dt < dMelhor) { dMelhor = dt; melhor = i; pMelhor = q; }
+  }
+  const aresta = (i, pt) => { const cd = d.cadeias[i]; return { tipo: 'aresta', corpo: c, cadeia: i, cd, ponto: pt, dica: nomeCadeia(cd) + ' · ' + fMM(cd.len) }; };
+  if (E.modo === 'aresta') return melhor !== null && dMelhor <= 16 ? aresta(melhor, pMelhor) : null;
+  if (E.modo === 'angulo') {
+    if (melhor !== null && dMelhor <= 10 && d.cadeias[melhor].tipo === 'reta') return aresta(melhor, pMelhor);
+    if (plana) return face();
+    return { tipo: 'nada', dica: 'Use uma aresta reta ou uma face plana' };
+  }
+  // distância: vértice > ponto médio > centro de círculo > ponto na aresta > face
+  let v = null, dv = 12;
+  for (const i of lista) {
+    const cd = d.cadeias[i]; if (cd.fechada) continue;
+    const n = cd.pts.length / 3;
+    for (const k of [0, n - 1]) { const p = new V3(cd.pts[3 * k], cd.pts[3 * k + 1], cd.pts[3 * k + 2]); const dt = distTela(p, h); if (dt < dv) { dv = dt; v = p; } }
+  }
+  if (v) return { tipo: 'ponto', sub: 'Vértice', corpo: c, ponto: v, dica: 'Vértice' };
+  if (melhor !== null && dMelhor <= 9) {
+    const cd = d.cadeias[melhor];
+    if (cd.tipo === 'circulo') return { tipo: 'ponto', sub: 'Centro', corpo: c, cadeia: melhor, cd, ponto: new V3(...cd.c), dica: `Centro do ${cd.completo ? 'círculo' : 'arco'} Ø ${nf(cd.r * 2, 2)}` };
+    if (cd.tipo === 'reta') {
+      const n = cd.pts.length / 3, meio = new V3((cd.pts[0] + cd.pts[3 * n - 3]) / 2, (cd.pts[1] + cd.pts[3 * n - 2]) / 2, (cd.pts[2] + cd.pts[3 * n - 1]) / 2);
+      if (distTela(meio, h) <= 10) return { tipo: 'ponto', sub: 'Ponto médio', corpo: c, cadeia: melhor, cd, ponto: meio, dica: 'Ponto médio da aresta' };
+    }
+    return { tipo: 'ponto', sub: 'Ponto na aresta', corpo: c, cadeia: melhor, cd, ponto: pMelhor, dica: 'Ponto na aresta' };
+  }
+  const fc = face(); fc.dica = plana ? 'Face plana (distância perpendicular)' : 'Ponto na face';
+  return fc;
+}
+
+/* ---------------- destaques ---------------- */
+function linhaDaCadeia(cd, mat) {
+  const arr = Array.from(cd.pts); if (cd.fechada) arr.push(cd.pts[0], cd.pts[1], cd.pts[2]);
+  const g = new LineGeometry(); g.setPositions(arr);
+  const l = new Line2(g, mat); l.renderOrder = 5; return l;
+}
+function malhaDaFace(c, f, mat) {
+  // cópia só dos triângulos da face (geometria própria, descartada ao sair do destaque)
+  const d = c.d, ini = d.fIni[f] * 3, fim = (d.fFim[f] + 1) * 3, arr = new Float32Array((fim - ini) * 3);
+  for (let i = ini, k = 0; i < fim; i++, k += 3) { const v = 3 * d.idx[i]; arr[k] = d.pos[v]; arr[k + 1] = d.pos[v + 1]; arr[k + 2] = d.pos[v + 2]; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+  const m = new THREE.Mesh(g, mat); m.renderOrder = 4; return m;
+}
+function linha2(p1, p2, mat) { const g = new LineGeometry(); g.setPositions([p1.x, p1.y, p1.z, p2.x, p2.y, p2.z]); const l = new Line2(g, mat); l.renderOrder = 6; return l; }
+function limparGrupo(g) { g.children.slice().forEach((o) => { g.remove(o); if (o.geometry) o.geometry.dispose(); }); }
+let corpoHover = null;
+function mostrarHover(cap) {
+  limparGrupo(grupoHover); removerMarcas('hover');
+  if (corpoHover) corpoHover.mesh.material.emissive.setHex(0);
+  corpoHover = null;
+  const dica = $('dica');
+  if (!cap) { dica.classList.add('oculto'); tela.style.cursor = ''; pedir(); return; }
+  dica.textContent = cap.dica; dica.classList.remove('oculto');
+  tela.style.cursor = cap.tipo === 'nada' ? 'not-allowed' : 'pointer';
+  if (cap.tipo === 'corpo') { cap.corpo.mesh.material.emissive.setHex(corTema().hover); cap.corpo.mesh.material.emissiveIntensity = cap.corpo.sel ? 0.15 : 0.3; corpoHover = cap.corpo; }
+  else if (cap.tipo === 'face') grupoHover.add(malhaDaFace(cap.corpo, cap.face, matFaceHover));
+  else if (cap.tipo === 'aresta') grupoHover.add(linhaDaCadeia(cap.cd, matLinhaHover));
+  else if (cap.tipo === 'ponto') { if (cap.cd) grupoHover.add(linhaDaCadeia(cap.cd, matLinhaHover)); novaMarca(cap.ponto, 'ponto hov', '', 'hover'); }
+  pedir();
+}
+
+/* ---------------- medições ---------------- */
+function limparMedicoes(tudo) {
+  E.selArestas = []; E.selFaces = []; E.medDist = []; E.medAng = []; E.pend = null;
+  limparGrupo(grupoMed); limparGrupo(grupoHover);
+  removerMarcas('med'); removerMarcas('pend'); removerMarcas('hover');
+  if (tudo) { E.corpos.forEach((c) => marcarCorpo(c, false)); atualizarPropriedades(); }
+  desenharPainel(); pedir();
+}
+function redesenharMedicoes() {
+  limparGrupo(grupoMed); removerMarcas('med'); removerMarcas('pend');
+  E.selArestas.forEach((a) => grupoMed.add(linhaDaCadeia(a.cd, matLinhaSel)));
+  E.selFaces.forEach((f) => grupoMed.add(malhaDaFace(f.corpo, f.face, matFaceSel)));
+  E.medDist.forEach((m, i) => {
+    grupoMed.add(linha2(m.p1, m.p2, matLinhaMed));
+    novaMarca(m.p1, 'ponto', '', 'med'); novaMarca(m.p2, 'ponto', '', 'med');
+    novaMarca(new V3().addVectors(m.p1, m.p2).multiplyScalar(0.5), 'rotulo', `D${i + 1}  ${fMM(m.d)}`, 'med');
+  });
+  E.medAng.forEach((m, i) => {
+    m.itens.forEach((it) => grupoMed.add(it.tipo === 'aresta' ? linhaDaCadeia(it.cd, matLinhaSel) : malhaDaFace(it.corpo, it.face, matFaceSel)));
+    novaMarca(new V3().addVectors(m.itens[0].ponto, m.itens[1].ponto).multiplyScalar(0.5), 'rotulo', `A${i + 1}  ${fAng(m.ang)}`, 'med');
+  });
+  if (E.pend) {
+    const p = E.pend;
+    if (p.tipo === 'aresta') grupoMed.add(linhaDaCadeia(p.cd, matLinhaSel));
+    else if (p.tipo === 'face') grupoMed.add(malhaDaFace(p.corpo, p.face, matFaceSel));
+    if (p.tipo !== 'aresta') novaMarca(p.ponto, 'ponto', '', 'pend');
+  }
+  pedir();
+}
+function medirDistancia(a, b) {
+  const pa = a.plano, pb = b.plano;
+  if (pa && pb) {
+    const cos = Math.abs(pa.n.dot(pb.n));
+    if (cos > 0.9999995) {
+      const s = new V3().subVectors(pb.p, a.ponto).dot(pa.n);
+      return { d: Math.abs(s), p1: a.ponto.clone(), p2: a.ponto.clone().addScaledVector(pa.n, s), desc: 'Entre faces paralelas (perpendicular)' };
+    }
+    const r = pontoPonto(a.ponto, b.ponto); r.desc = `Entre os pontos clicados · faces não paralelas (${fAng(Math.acos(Math.min(1, cos)))})`; return r;
+  }
+  if (pa || pb) {
+    const pl = pa || pb, pt = pa ? b.ponto : a.ponto;
+    const s = new V3().subVectors(pt, pl.p).dot(pl.n);
+    return { d: Math.abs(s), p1: pt.clone(), p2: pt.clone().addScaledVector(pl.n, -s), desc: `${pa ? (b.sub || 'Ponto') : (a.sub || 'Ponto')} à face plana (perpendicular)` };
+  }
+  const r = pontoPonto(a.ponto, b.ponto); r.desc = `${a.sub || 'Ponto'} a ${(b.sub || 'ponto').toLowerCase()}`; return r;
+}
+function pontoPonto(p1, p2) { return { d: p1.distanceTo(p2), p1: p1.clone(), p2: p2.clone(), dx: Math.abs(p2.x - p1.x), dy: Math.abs(p2.y - p1.y), dz: Math.abs(p2.z - p1.z) }; }
+function medirAngulo(a, b) {
+  const dirA = a.tipo === 'aresta' ? new V3(...a.cd.dir) : null, dirB = b.tipo === 'aresta' ? new V3(...b.cd.dir) : null;
+  let ang, desc;
+  if (dirA && dirB) { ang = Math.acos(Math.min(1, Math.abs(dirA.dot(dirB)))); desc = 'Entre arestas'; }
+  else if (!dirA && !dirB) { ang = Math.acos(Math.min(1, Math.abs(a.plano.n.dot(b.plano.n)))); desc = 'Entre faces planas'; }
+  else { const d = dirA || dirB, n = (dirA ? b : a).plano.n; ang = Math.asin(Math.min(1, Math.abs(d.dot(n)))); desc = 'Entre aresta e face'; return { ang, comp: Math.PI / 2 - ang, desc, itens: [a, b] }; }
+  return { ang, sup: Math.PI - ang, desc, itens: [a, b] };
+}
+function clicar(cap) {
+  if (!cap || cap.tipo === 'nada') return;
+  if (E.modo === 'corpo') { marcarCorpo(cap.corpo, !cap.corpo.sel); aposSelecao(); return; }
+  if (E.modo === 'aresta') {
+    const i = E.selArestas.findIndex((a) => a.corpo === cap.corpo && a.cadeia === cap.cadeia);
+    if (i >= 0) E.selArestas.splice(i, 1); else E.selArestas.push(cap);
+  } else if (E.modo === 'area') {
+    const i = E.selFaces.findIndex((a) => a.corpo === cap.corpo && a.face === cap.face);
+    if (i >= 0) E.selFaces.splice(i, 1); else E.selFaces.push(cap);
+  } else if (E.modo === 'distancia') {
+    if (!E.pend) E.pend = cap; else { E.medDist.push(medirDistancia(E.pend, cap)); E.pend = null; }
+  } else if (E.modo === 'angulo') {
+    if (!E.pend) E.pend = cap; else { E.medAng.push(medirAngulo(E.pend, cap)); E.pend = null; }
+  }
+  redesenharMedicoes(); desenharPainel();
+}
+
+/* ---------------- painel de medição ---------------- */
+const TXT_MODO = {
+  corpo: 'Clique em um corpo para selecionar. Cada clique soma à seleção; clique de novo para retirar.',
+  distancia: 'Clique em dois pontos. O cursor captura vértice, ponto médio, centro de círculo e face plana (distância perpendicular).',
+  aresta: 'Clique nas arestas. Cada clique soma ao comprimento total. Círculos e arcos mostram raio e diâmetro.',
+  area: 'Clique nas faces. Cada clique soma à área total; clique de novo para retirar.',
+  angulo: 'Clique em duas referências: aresta reta ou face plana.'
+};
+function desenharPainel() {
+  const cx = $('medicao'); let h = `<p class="nota">${TXT_MODO[E.modo]}</p>`;
+  if (!E.corpos.length) { cx.innerHTML = h; atualizarResumo(); return; }
+  if (E.modo === 'corpo') {
+    const sel = E.corpos.filter((c) => c.sel);
+    if (sel.length) {
+      h += '<table class="lista"><tr><th>Corpo</th><th class="n">Peso</th></tr>';
+      sel.slice(0, 200).forEach((c) => { h += `<tr><td title="${esc(c.nome)} · ${esc(matDe(c).nome)} · ${nf(densDe(c), 0)} kg/m³">${esc(c.nome)}</td><td class="n">${c.d.fechado ? fPeso(pesoDe(c)) : 'aberto'}</td></tr>`; });
+      if (sel.length > 200) h += `<tr><td colspan="2">… e mais ${sel.length - 200}</td></tr>`;
+      h += '</table>';
+    }
+  } else if (E.modo === 'distancia') {
+    if (E.pend) h += '<p class="pend">Primeiro ponto marcado. Clique no segundo.</p>';
+    E.medDist.forEach((m, i) => {
+      h += `<div class="item"><div class="it-t"><b>D${i + 1}</b><span class="val">${fMM(m.d)}</span></div><div class="it-d">${esc(m.desc)}${m.dx !== undefined ? `<br>ΔX ${nf(m.dx, 2)} · ΔY ${nf(m.dy, 2)} · ΔZ ${nf(m.dz, 2)} mm` : ''}</div></div>`;
+    });
+  } else if (E.modo === 'aresta') {
+    let tot = 0;
+    E.selArestas.forEach((a, i) => {
+      const cd = a.cd; tot += cd.len; let det = '';
+      if (cd.tipo === 'circulo') det = `Ø ${nf(cd.r * 2, 2)} · R ${nf(cd.r, 2)} mm${cd.completo ? '' : ' · ângulo ' + fAng(cd.ang)}`;
+      else if (cd.tipo === 'curva') det = 'Comprimento aproximado pela malha';
+      h += `<div class="item"><div class="it-t"><b>${i + 1}. ${nomeCadeia(cd)}</b><span class="val">${fMM(cd.len)}</span></div>${det ? `<div class="it-d">${det}</div>` : ''}</div>`;
+    });
+    if (E.selArestas.length > 1) h += `<div class="total"><span>Comprimento total (${E.selArestas.length} arestas)</span><b>${fMM(tot)}</b></div>`;
+  } else if (E.modo === 'area') {
+    let tot = 0;
+    E.selFaces.forEach((f, i) => {
+      const d = f.corpo.d, a = d.fArea[f.face]; tot += a;
+      h += `<div class="item"><div class="it-t"><b>${i + 1}. ${f.plana ? 'Face plana' : 'Face curva'}</b><span class="val">${fArea(a)}</span></div><div class="it-d">${nf(a, 2)} mm² · perímetro ${fMM(d.fPer[f.face])}</div></div>`;
+    });
+    if (E.selFaces.length > 1) h += `<div class="total"><span>Área total (${E.selFaces.length} faces)</span><b>${fArea(tot)}</b></div>`;
+  } else if (E.modo === 'angulo') {
+    if (E.pend) h += '<p class="pend">Primeira referência marcada. Clique na segunda.</p>';
+    E.medAng.forEach((m, i) => { h += `<div class="item"><div class="it-t"><b>A${i + 1}</b><span class="val">${fAng(m.ang)}</span></div><div class="it-d">${m.desc} · ${m.comp !== undefined ? 'com a normal da face ' + fAng(m.comp) : 'suplementar ' + fAng(m.sup)}</div></div>`; });
+  }
+  cx.innerHTML = h; atualizarResumo();
+}
+/* resumo do resultado atual sobre o visor, usado quando o painel direito está oculto */
+function atualizarResumo() {
+  const el = $('resumo'); let h = '';
+  if (!E.painel && E.corpos.length) {
+    if (E.modo === 'corpo') { const es = escopo(), s = somar(es.lista); h = esc(es.txt) + (s.vol > 0 ? ' · <b>' + fPeso(s.peso) + '</b>' : ''); }
+    else if (E.modo === 'distancia') { const n = E.medDist.length; h = E.pend ? 'Clique no segundo ponto' : n ? `D${n} <b>${fMM(E.medDist[n - 1].d)}</b>` : ''; }
+    else if (E.modo === 'aresta') { const n = E.selArestas.length, t = E.selArestas.reduce((a, x) => a + x.cd.len, 0);
+      if (n === 1) { const cd = E.selArestas[0].cd; h = `${nomeCadeia(cd)} <b>${fMM(cd.len)}</b>` + (cd.tipo === 'circulo' ? ' · Ø ' + nf(cd.r * 2, 2) : ''); } else if (n > 1) h = `Comprimento total (${n} arestas) <b>${fMM(t)}</b>`; }
+    else if (E.modo === 'area') { const n = E.selFaces.length, t = E.selFaces.reduce((a, f) => a + f.corpo.d.fArea[f.face], 0);
+      if (n === 1) h = `${E.selFaces[0].plana ? 'Face plana' : 'Face curva'} <b>${fArea(t)}</b>`; else if (n > 1) h = `Área total (${n} faces) <b>${fArea(t)}</b>`; }
+    else if (E.modo === 'angulo') { const n = E.medAng.length; h = E.pend ? 'Clique na segunda referência' : n ? `A${n} <b>${fAng(E.medAng[n - 1].ang)}</b>` : ''; }
+  }
+  el.innerHTML = h; el.classList.toggle('oculto', !h);
+}
+function aplicarBarras() {
+  const app = document.querySelector('.app');
+  app.classList.toggle('sem-lateral', !E.lateral); app.classList.toggle('sem-painel', !E.painel);
+  const bl = $('bt-lateral'), bp = $('bt-painel');
+  bl.setAttribute('aria-expanded', String(E.lateral)); bl.title = (E.lateral ? 'Recolher' : 'Expandir') + ' a estrutura (tecla B alterna as duas barras)'; bl.setAttribute('aria-label', bl.title);
+  bp.setAttribute('aria-expanded', String(E.painel)); bp.title = (E.painel ? 'Recolher' : 'Expandir') + ' o painel de resultados (tecla B alterna as duas barras)'; bp.setAttribute('aria-label', bp.title);
+  prefs.gravar('lateral', E.lateral ? 1 : 0); prefs.gravar('painel', E.painel ? 1 : 0);
+  atualizarResumo(); redimensionar();
+}
+function textoResultados() {
+  const L = [], es = escopo(), s = somar(es.lista);
+  L.push('SATUS Visualizador STEP ' + APP.versao + (E.arquivo ? ' - ' + E.arquivo.nome : ''));
+  L.push(es.txt);
+  if (s.vol > 0) { L.push('Peso: ' + fPeso(s.peso)); L.push('Volume: ' + fVol(s.vol)); }
+  Array.from(s.mats.values()).sort((x, y) => y.kg - x.kg).forEach((g) => L.push(`  ${g.nome} (${nf(g.dens, 0)} kg/m³, ${g.arq ? 'do arquivo' : 'informada'}): ${g.n} corpo(s), ${fPeso(g.kg)}`));
+  L.push('Área de superfície: ' + fArea(s.area));
+  if (s.cg) L.push(`Centro de gravidade (mm): X ${nf(s.cg.x, 1)}; Y ${nf(s.cg.y, 1)}; Z ${nf(s.cg.z, 1)}`);
+  if (!s.caixa.isEmpty()) { const d = s.caixa.getSize(new V3()); L.push(`Caixa envolvente (mm): ${nf(d.x, 1)} x ${nf(d.y, 1)} x ${nf(d.z, 1)}`); }
+  E.medDist.forEach((m, i) => L.push(`D${i + 1}: ${fMM(m.d)} (${m.desc})`));
+  E.selArestas.forEach((a, i) => L.push(`Aresta ${i + 1}: ${nomeCadeia(a.cd)} ${fMM(a.cd.len)}${a.cd.tipo === 'circulo' ? ' Ø ' + nf(a.cd.r * 2, 2) : ''}`));
+  if (E.selArestas.length > 1) L.push('Comprimento total: ' + fMM(E.selArestas.reduce((t, a) => t + a.cd.len, 0)));
+  E.selFaces.forEach((f, i) => L.push(`Face ${i + 1}: ${fArea(f.corpo.d.fArea[f.face])}`));
+  if (E.selFaces.length > 1) L.push('Área total: ' + fArea(E.selFaces.reduce((t, f) => t + f.corpo.d.fArea[f.face], 0)));
+  E.medAng.forEach((m, i) => L.push(`A${i + 1}: ${fAng(m.ang)} (${m.desc})`));
+  L.push('Valores calculados pela malha (precisão ' + $('qualidade').selectedOptions[0].textContent + ').');
+  return L.join('\n');
+}
+
+/* ---------------- eventos ---------------- */
+let toastT = null;
+function aviso(txt) { const t = $('toast'); t.textContent = txt; t.classList.add('vis'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('vis'), 4200); }
+
+let baixo = null, hoverEv = null, hoverPend = false;
+renderer.domElement.addEventListener('pointerdown', (ev) => { baixo = { x: ev.clientX, y: ev.clientY, b: ev.button }; });
+renderer.domElement.addEventListener('pointerup', (ev) => {
+  if (!baixo) return;
+  const moveu = Math.hypot(ev.clientX - baixo.x, ev.clientY - baixo.y) > 4, b = baixo.b; baixo = null;
+  if (moveu || b !== 0 || !E.corpos.length) return;
+  clicar(capturar(raio(ev)));
+});
+renderer.domElement.addEventListener('pointermove', (ev) => {
+  if (ev.buttons) { if (E.hover) { E.hover = null; mostrarHover(null); } return; }
+  hoverEv = ev;
+  if (!hoverPend) { hoverPend = true; requestAnimationFrame(() => { hoverPend = false; if (!E.corpos.length || !hoverEv) return; const cap = capturar(raio(hoverEv)); E.hover = cap; mostrarHover(cap); }); }
+});
+renderer.domElement.addEventListener('pointerleave', () => { hoverEv = null; E.hover = null; mostrarHover(null); });
+renderer.domElement.addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+function definirModo(m) {
+  E.modo = m; E.pend = null;
+  document.querySelectorAll('#modos button').forEach((b) => { const at = b.dataset.modo === m; b.classList.toggle('ativo', at); b.setAttribute('aria-pressed', String(at)); });
+  redesenharMedicoes(); desenharPainel(); mostrarHover(null);
+}
+document.querySelectorAll('#modos button').forEach((b) => { b.onclick = () => definirModo(b.dataset.modo); });
+document.querySelectorAll('#vistas button').forEach((b) => { b.onclick = () => { if (b.dataset.vista === 'enq') enquadrar(null); else enquadrar(b.dataset.vista); }; });
+function alternador(id, ini, fn) { const b = $(id); const set = (v) => { b.classList.toggle('ativo', v); b.setAttribute('aria-pressed', String(v)); }; set(ini); b.onclick = () => { const v = !b.classList.contains('ativo'); set(v); fn(v); }; }
+alternador('bt-arestas', true, (v) => { E.arestas = v; E.corpos.forEach((c) => { c.linhas.visible = v && c.visivel; }); pedir(); });
+alternador('bt-persp', false, (v) => trocarProjecao(v));
+alternador('bt-transp', false, (v) => { E.transp = v; aplicarTransparencia(); });
+$('bt-vertical').onclick = () => { E.vertical = E.vertical === 'Y' ? 'Z' : 'Y'; prefs.gravar('vertical', E.vertical); $('bt-vertical').textContent = 'Vertical: ' + E.vertical; criarControles(); enquadrar('iso'); };
+$('bt-limpar').onclick = () => limparMedicoes(E.modo === 'corpo');
+$('bt-copiar').onclick = async () => {
+  const txt = textoResultados();
+  try { await navigator.clipboard.writeText(txt); aviso('Resultados copiados.'); }
+  catch (e) { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); aviso('Resultados copiados.'); } catch (e2) { aviso('Não foi possível copiar.'); } ta.remove(); }
+};
+$('bt-abrir').onclick = () => $('arq').click();
+$('bt-abrir2').onclick = () => $('arq').click();
+$('arq').onchange = (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) abrirArquivo(f); };
+['dragenter', 'dragover'].forEach((t) => window.addEventListener(t, (ev) => { ev.preventDefault(); $('visor').classList.add('solta'); }));
+['dragleave', 'drop'].forEach((t) => window.addEventListener(t, (ev) => { ev.preventDefault(); if (t === 'drop' || ev.relatedTarget === null) $('visor').classList.remove('solta'); }));
+window.addEventListener('drop', (ev) => { const f = ev.dataTransfer && ev.dataTransfer.files[0]; if (f) abrirArquivo(f); });
+$('qualidade').value = E.qualidade;
+$('qualidade').onchange = async (ev) => {
+  E.qualidade = ev.target.value; prefs.gravar('qualidade', E.qualidade);
+  if (E.arquivo && !E.carregando) { E.carregando = true; progresso('Reprocessando com a nova precisão…', 0.05); try { await carregar(); } catch (e) { aviso('Falha ao reprocessar: ' + (e.message || e)); } E.carregando = false; $('carregando').classList.add('oculto'); }
+};
+$('bt-mostrar').onclick = () => { E.corpos.forEach((c) => visibilidade(c, true)); document.querySelectorAll('#arvore input').forEach((i) => { i.checked = true; }); atualizarPropriedades(); pedir(); };
+$('bt-ocultar').onclick = () => { const s = E.corpos.filter((c) => c.sel); if (!s.length) return; s.forEach((c) => { visibilidade(c, false); marcarCorpo(c, false); }); aposSelecao(); };
+$('bt-isolar').onclick = () => { const s = E.corpos.filter((c) => c.sel); if (!s.length) return; E.corpos.forEach((c) => visibilidade(c, c.sel)); atualizarPropriedades(); enquadrar(null); };
+$('bt-arv-todos').onclick = () => abrirArvore($('bt-arv-todos').getAttribute('aria-expanded') !== 'true');
+let buscaT = null;
+$('busca').addEventListener('input', () => { clearTimeout(buscaT); buscaT = setTimeout(filtrarArvore, 120); });
+$('busca').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { clearTimeout(buscaT); filtrarArvore(); if (!$('busca').value.trim()) return; const cs = corposFiltrados(); if (cs.length) { cs.forEach((c) => marcarCorpo(c, true)); aposSelecao(); aviso(cs.length + ' corpo(s) selecionado(s).'); } }
+  else if (ev.key === 'Escape') { $('busca').value = ''; filtrarArvore(); }
+});
+
+/* materiais do arquivo: aviso do que foi importado e chave para usar ou não */
+function infoMateriais() {
+  const m = E.materiais, tot = E.corpos.length, com = E.corpos.filter((c) => c.d.mat).length, info = $('mat-info'), lin = $('lin-usar-mat');
+  lin.classList.toggle('oculto', !com); $('usar-mat').checked = E.usarMat;
+  let t = '';
+  if (!tot) t = '';
+  else if (com) {
+    t = `Material do arquivo em ${com} de ${tot} corpo(s).` + (com < tot ? ' Os demais usam a densidade padrão.' : '');
+    if (m && m.porPosicao) t += ` ${m.porPosicao} corpo(s) vieram sem o nome da peça e foram identificados pela posição na estrutura.`;
+    if (m && m.deduzidas) t += ' Unidade da densidade deduzida pela ordem de grandeza: confira os valores na tabela Materiais.';
+    if (m && m.conflitos) t += ` ${m.conflitos} nome(s) de peça com densidades diferentes ficaram na densidade padrão.`;
+  } else if (m && m.motivo === 'grande') t = 'Arquivo grande demais para ler os materiais. O peso usa a densidade padrão.';
+  else if (m && m.pecas) t = 'O arquivo traz materiais, mas não foi possível ligá-los aos corpos pelo nome. O peso usa a densidade padrão.';
+  else t = 'O arquivo não traz material nem densidade. O peso usa a densidade padrão.';
+  info.textContent = t; info.classList.toggle('oculto', !t);
+}
+$('usar-mat').onchange = (ev) => { E.usarMat = ev.target.checked; prefs.gravar('usarmat', E.usarMat ? 1 : 0); atualizarPropriedades(); desenharPainel(); };
+
+/* densidade */
+const MATERIAIS = [['Aço carbono', 7850], ['Aço inox 304', 7900], ['Aço inox 316', 8000], ['Ferro fundido cinzento', 7200], ['Alumínio', 2700], ['Cobre', 8960], ['Latão', 8500]];
+(function () {
+  const s = $('material'); s.innerHTML = MATERIAIS.map(([n, d]) => `<option value="${d}">${n} · ${d.toLocaleString('pt-BR')}</option>`).join('') + '<option value="">Outro valor</option>';
+  const sinc = () => { const m = MATERIAIS.find((x) => x[1] === E.dens); s.value = m ? String(m[1]) : ''; };
+  $('dens').value = nf(E.dens, 0); sinc();
+  s.onchange = () => { if (s.value) { E.dens = +s.value; $('dens').value = nf(E.dens, 0); prefs.gravar('dens', E.dens); atualizarPropriedades(); desenharPainel(); } else $('dens').focus(); };
+  $('dens').oninput = () => { const v = lerNumero($('dens').value); const ok = v > 0 && v < 30000; $('dens').classList.toggle('erro', !ok); if (ok) { E.dens = v; prefs.gravar('dens', v); sinc(); atualizarPropriedades(); desenharPainel(); } };
+  $('dens').onblur = () => { $('dens').value = nf(E.dens, 0); $('dens').classList.remove('erro'); };
+})();
+
+/* tema */
+function aplicarTema(t) {
+  document.documentElement.dataset.tema = t; prefs.gravar('tema', t);
+  $('bt-tema').textContent = t === 'escuro' ? 'Tema claro' : 'Tema escuro'; $('bt-tema').setAttribute('aria-pressed', String(t === 'escuro'));
+  const c = corTema();
+  renderer.setClearColor(c.fundo, 1);
+  matAresta.color.setHex(c.aresta); matAresta.opacity = c.opAresta;
+  matLinhaSel.color.setHex(c.realce); matLinhaHover.color.setHex(c.hover); matLinhaMed.color.setHex(c.medida);
+  matFaceSel.color.setHex(c.realce); matFaceHover.color.setHex(c.hover);
+  E.corpos.forEach((cp) => { if (cp.sel) cp.mesh.material.color.setHex(c.realce); });
+  pedir();
+}
+$('bt-tema').onclick = () => aplicarTema(document.documentElement.dataset.tema === 'escuro' ? 'claro' : 'escuro');
+
+$('bt-lateral').onclick = () => { E.lateral = !E.lateral; aplicarBarras(); };
+$('bt-painel').onclick = () => { E.painel = !E.painel; aplicarBarras(); };
+
+/* sobre */
+$('bt-sobre').onclick = () => $('modal-sobre').classList.remove('oculto');
+$('bt-fechar-sobre').onclick = () => $('modal-sobre').classList.add('oculto');
+$('modal-sobre').addEventListener('click', (ev) => { if (ev.target === $('modal-sobre')) $('modal-sobre').classList.add('oculto'); });
+window.addEventListener('keydown', (ev) => {
+  if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return;
+  if (ev.key === 'Escape') { if (!$('modal-sobre').classList.contains('oculto')) $('modal-sobre').classList.add('oculto'); else if (E.pend) { E.pend = null; redesenharMedicoes(); desenharPainel(); } else limparMedicoes(E.modo === 'corpo'); }
+  else if (ev.key === 'f' || ev.key === 'F') enquadrar(null);
+  else if (ev.key === 'b' || ev.key === 'B') { const v = !(E.lateral || E.painel); E.lateral = v; E.painel = v; aplicarBarras(); }
+});
+
+/* ---------------- início ---------------- */
+matLinhaSel = matLinha(0x6F8259, 4); matLinhaHover = matLinha(0xA9C18A, 4); matLinhaMed = matLinha(0x231F20, 2.5);
+$('versao').textContent = 'v' + APP.versao; $('versao-lat').textContent = 'v' + APP.versao; $('versao-sobre').textContent = 'Versão ' + APP.versao + ' · ' + APP.data;
+$('bt-vertical').textContent = 'Vertical: ' + E.vertical;
+criarControles();
+aplicarTema(prefs.ler('tema', 'claro'));
+aplicarBarras(); enquadrar('iso');
+atualizarPropriedades(); desenharPainel();
+window.SATUS_VISOR = { E, abrirArquivo, enquadrar, definirModo, capturar, clicar, paraTela };   // apoio a testes
