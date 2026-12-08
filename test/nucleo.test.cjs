@@ -37,4 +37,13 @@ const LIM = { rapida: 3.0, normal: 0.25, alta: 0.06 };   // erro máximo de volu
   assert.ok(Math.abs(lm.porNome.get('P-002').dens - 2712.63) < 0.01 && lm.porNome.has("Tampa 'A'"));
   assert.ok(lm.porNome.get('P-003').deduzida && Math.round(lm.porNome.get('P-003').dens) === 2710);
   console.log('ok  materiais: densidades por peça, unidades SI, polegada-libra e dedução');
+  // árvore com subconjuntos em vários níveis (a biblioteca entrega achatado abaixo do primeiro nível)
+  const rh = await SATUS_STEP.processar(new Uint8Array(fs.readFileSync(path.join(__dirname, 'teste_hierarquia.step'))), 'hierarquia.step', 'rapida', null, null);
+  const desenho = (n) => (n.name || '?') + ((n.meshes || []).length ? '[' + n.meshes.join(',') + ']' : '') + ((n.children || []).length ? '(' + n.children.map(desenho).join(' ') + ')' : '');
+  assert.strictEqual(desenho(rh.raiz), '?(MONTAGEM_N(PECA_RAIZ[0] CONJ_A(PECA_A1[1] CONJ_B(PECA_B1[2] PECA_B2[3] PECA_B2[4] CONJ_C(PECA_C1[5]))) CONJ_B(PECA_B1[6] PECA_B2[7] PECA_B2[8] CONJ_C(PECA_C1[9]))))', 'hierarquia refeita');
+  rh.malhas.forEach((m, i) => assert.ok(m.fechado && m.volume > 0, 'corpo ' + i));
+  // a montagem com um só nível de subconjunto continua como veio
+  const r1 = await SATUS_STEP.processar(new Uint8Array(fs.readFileSync(path.join(__dirname, 'teste_montagem.step'))), 'teste.step', 'rapida', null, null);
+  assert.strictEqual(desenho(r1.raiz), '?(MONTAGEM_TESTE(CHAPA_FUROS[0] DUTO_D2500[1] BLOCO[2] BLOCO[3] SUBCONJUNTO_A[4,5]))', 'montagem de um nível');
+  console.log('ok  árvore: subconjuntos em vários níveis e instâncias repetidas');
 })().catch((e) => { console.error('FALHOU:', e.message); process.exit(1); });

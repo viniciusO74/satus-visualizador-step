@@ -5,9 +5,9 @@ Visualizador de arquivos STEP (.step, .stp), IGES e BREP de uso interno da SATUS
 - `dist/SATUS_Visualizador_STEP.html`: o aplicativo (gerado; cerca de 11 MB, com leitor STEP, logo, fonte Figtree e ícone embutidos).
 - Identidade visual: `SATUS_SGI/EDITÁVEIS/_APOIO/IDENTIDADE_VISUAL` e Manual de Marca STS-SG-MN-003, seção 11 "Aplicações digitais". Mesmo padrão da SATUS Calculadora Técnica.
 
-## O que faz (v1.3)
+## O que faz (v1.4)
 
-- Estrutura da montagem em árvore, com pesquisa por nome, recolher e expandir tudo, mostrar, ocultar e isolar.
+- Estrutura da montagem em árvore com todos os níveis de subconjuntos (como no CAD), com pesquisa por nome, recolher e expandir tudo, mostrar, ocultar e isolar.
 - Vistas padrão, enquadrar, ortogonal ou perspectiva, arestas, transparência, eixo vertical Y ou Z, tema claro e escuro.
 - **Corpo**: volume, peso, área de superfície, centro de gravidade e caixa envolvente, do modelo inteiro ou da seleção.
 - **Distância**: entre vértices, pontos médios, centros de círculo e faces planas (perpendicular).
@@ -32,7 +32,8 @@ Em seis arquivos STEP de referência (CAx-IF), o erro na precisão Normal ficou 
 ## Limites conhecidos
 
 - Leitura mais lenta que a de um CAD: no ambiente de teste, um STEP de 32 MB com 1.000 corpos levou cerca de 1 minuto. Arquivos de centenas de MB podem não abrir.
-- A árvore mostra o conjunto principal e o primeiro nível de subconjuntos; níveis mais profundos chegam achatados da biblioteca de leitura.
+- A árvore com vários níveis é refeita a partir da estrutura do STEP. Se a contagem ou os nomes dos corpos não conferirem, aquele conjunto fica como lista plana (todas as peças no primeiro nível), sem afetar medidas e pesos.
+- Instâncias repetidas aparecem com o nome da peça, sem o número da ocorrência (ex.: ":1", ":2").
 - Não edita nem salva o modelo. Não mede distância mínima entre superfícies curvas.
 - A importação de material depende de o CAD de origem gravar nome e densidade no STEP; a ligação com os corpos é feita pelo nome da peça.
 
@@ -55,7 +56,7 @@ O arquivo sai em `dist/SATUS_Visualizador_STEP.html`. No GitHub, o fluxo `.githu
 - `src/template.html`: página e estilos.
 - `build.mjs`: empacota tudo em um único HTML.
 - `assets/`: logos e fontes oficiais do kit de identidade visual.
-- `test/nucleo.test.cjs`: teste automático do núcleo contra valores exatos (`exato.json`, gerado por `gerar_montagem_teste.py`).
+- `test/nucleo.test.cjs`: teste automático do núcleo contra valores exatos (`exato.json`, gerado por `gerar_montagem_teste.py`) e da árvore em vários níveis (`teste_hierarquia.step`, gerado por `gerar_hierarquia_teste.py`).
 - `test/e2e.mjs`: teste opcional com cliques reais no navegador (Playwright).
 
 ## Componentes de terceiros
@@ -64,6 +65,7 @@ occt-import-js e Open CASCADE Technology (LGPL 2.1), three.js e three-mesh-bvh (
 
 ## Histórico
 
+- v1.4.0 (08/12/2026): árvore da estrutura com todos os níveis de subconjuntos (antes, os níveis abaixo do primeiro chegavam achatados); clicar no nome de um subconjunto soma peso, volume e CG dele.
 - v1.3.1 (01/12/2026): validado com STEP do Inventor 2024 (AP203); corpos que chegam sem o nome da peça (peça com sólido e esboço) passam a ser identificados pela posição na estrutura da montagem.
 - v1.3 (01/12/2026): importação de material e densidade do STEP, por peça; tabela de materiais; CG ponderado pela massa.
 - v1.2 (01/12/2026): pesquisa na estrutura, recolher e expandir tudo, ações de visibilidade com ícone, setas nas bordas no lugar dos botões do cabeçalho.

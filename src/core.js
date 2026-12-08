@@ -332,12 +332,111 @@
   var UNID_NOME = { INCH: ['L', 0.0254], INCHES: ['L', 0.0254], IN: ['L', 0.0254], FOOT: ['L', 0.3048], FEET: ['L', 0.3048], FT: ['L', 0.3048], MILLIMETRE: ['L', 1e-3], MILLIMETER: ['L', 1e-3], MM: ['L', 1e-3], CENTIMETRE: ['L', 1e-2], CENTIMETER: ['L', 1e-2], METRE: ['L', 1], METER: ['L', 1],
     POUND: ['M', 0.45359237], POUNDS: ['M', 0.45359237], LB: ['M', 0.45359237], LBM: ['M', 0.45359237], POUND_MASS: ['M', 0.45359237], OUNCE: ['M', 0.028349523], SLUG: ['M', 14.5939029], GRAM: ['M', 1e-3], KILOGRAM: ['M', 1], TONNE: ['M', 1000] };
   var UNID_TXT = { 'kg/m3': 1, 'g/cm3': 1000, 'g/cc': 1000, 'kg/dm3': 1000, 'kg/l': 1000, 't/m3': 1000, 'g/mm3': 1e6, 'kg/mm3': 1e9, 't/mm3': 1e12, 'tonne/mm3': 1e12, 'kg/cm3': 1e6, 'lb/in3': 27679.9047, 'lbm/in3': 27679.9047, 'lbmass/in3': 27679.9047, 'lb/ft3': 16.018463, 'lbm/ft3': 16.018463 };
-  function lerMateriais(bytes) {
+  /* ---------- produtos e estrutura da montagem (independem dos materiais) ---------- */
+  var S = '\\s*', ID = '#(\\d+)', NUM = '([-+0-9.Ee]+)', TXT = '(?:' + CADEIA + '|\\$)';
+  function lerProdutos(txt) {
+    // cadeia produto: definição -> formação -> produto (nome)
+    var pd = new Map(), form = new Map(), prod = new Map(), pds = new Map();
+    todos(txt, new RegExp(ID + S + '=' + S + 'PRODUCT_DEFINITION(?:_WITH_ASSOCIATED_DOCUMENTS)?' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID, 'g'), function (m) { pd.set(m[1], m[4]); });
+    todos(txt, new RegExp(ID + S + '=' + S + 'PRODUCT_DEFINITION_FORMATION(?:_WITH_SPECIFIED_SOURCE)?' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID, 'g'), function (m) { form.set(m[1], m[4]); });
+    todos(txt, new RegExp(ID + S + '=' + S + 'PRODUCT' + S + '\\(' + S + CADEIA + S + ',' + S + TXT, 'g'), function (m) { prod.set(m[1], [textoStep(m[3] || ''), textoStep(m[2])]); });
+    todos(txt, new RegExp(ID + S + '=' + S + 'PRODUCT_DEFINITION_SHAPE' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID, 'g'), function (m) { pds.set(m[1], m[4]); });
+    return { pd: pd, form: form, prod: prod, pds: pds };
+  }
+  /* estrutura: definição de produto -> filhos (NEXT_ASSEMBLY_USAGE_OCCURRENCE, na ordem do arquivo) e número de sólidos de cada peça */
+  function lerEstrutura(txt, P) {
+    var pd = P.pd, form = P.form, prod = P.prod, pds = P.pds;
+    var nomePd = function (id) { var pr = prod.get(form.get(pd.get(id))); return pr ? (pr[0] || pr[1]) : ''; };
+    var pdPorNome = new Map(), nomesProd = new Set();
+    pd.forEach(function (_, id) { var n = nomePd(id); if (n) { nomesProd.add(n); if (!pdPorNome.has(n)) pdPorNome.set(n, id); } });
+    var filhos = new Map(), porInstancia = new Map();
+    todos(txt, new RegExp(ID + S + '=' + S + 'NEXT_ASSEMBLY_USAGE_OCCURRENCE' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID + S + ',' + S + ID, 'g'), function (m) {
+      var l = filhos.get(m[5]); if (!l) { l = []; filhos.set(m[5], l); } l.push(m[6]);
+      var nInst = textoStep(m[3] || m[2] || '');                     // nome da instância (ex.: "Peça:1")
+      if (nInst) porInstancia.set(nInst, porInstancia.has(nInst) && porInstancia.get(nInst) !== m[6] ? null : m[6]);
+    });
+    var repsDoPd = new Map();
+    todos(txt, new RegExp('SHAPE_DEFINITION_REPRESENTATION' + S + '\\(' + S + ID + S + ',' + S + ID + S + '\\)', 'g'), function (m) { var p = pds.get(m[1]); if (!p || !pd.has(p)) return; var l = repsDoPd.get(p); if (!l) { l = []; repsDoPd.set(p, l); } l.push(m[2]); });
+    var itensRep = new Map();
+    todos(txt, new RegExp(ID + S + '=' + S + '[A-Z_]*SHAPE_REPRESENTATION' + S + '\\(' + S + TXT + S + ',' + S + '\\(([^)]*)\\)', 'g'), function (m) { itensRep.set(m[1], (m[3].match(/\d+/g) || [])); });
+    var relRep = new Map();
+    todos(txt, new RegExp('[^_A-Z]SHAPE_REPRESENTATION_RELATIONSHIP' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID + S + ',' + S + ID + S + '\\)', 'g'), function (m) {
+      [[m[3], m[4]], [m[4], m[3]]].forEach(function (par) { var l = relRep.get(par[0]); if (!l) { l = []; relRep.set(par[0], l); } l.push(par[1]); });
+    });
+    var solidos = new Set();
+    todos(txt, new RegExp(ID + S + '=' + S + '(?:MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS|FACETED_BREP)' + S + '\\(', 'g'), function (m) { solidos.add(m[1]); });
+    var memo = new Map();
+    function nSolidos(p) {
+      if (memo.has(p)) return memo.get(p);
+      var vistos = new Set(), n = 0;
+      (repsDoPd.get(p) || []).forEach(function (r) { [r].concat(relRep.get(r) || []).forEach(function (rr) { if (vistos.has(rr)) return; vistos.add(rr); (itensRep.get(rr) || []).forEach(function (it) { if (solidos.has(it)) n++; }); }); });
+      memo.set(p, n); return n;
+    }
+    function pdDe(nomeNo) { return pdPorNome.get(nomeNo) || porInstancia.get(nomeNo) || null; }
+    return {
+      nomePd: nomePd, filhos: filhos, nSolidos: nSolidos, pdDe: pdDe,
+      ehProduto: function (nm) { return nomesProd.has(nm); },
+      /* sequência de peças de um conjunto, na ordem do arquivo, com uma entrada por sólido */
+      seq: function (nomeNo) {
+        var raiz = pdDe(nomeNo); if (!raiz) return null;
+        var out = [];
+        (function exp(p, nivel) {
+          if (nivel > 60 || out.length > 200000) return;
+          var fs = filhos.get(p);
+          if (fs && fs.length) { fs.forEach(function (f) { exp(f, nivel + 1); }); return; }
+          var k = nSolidos(p), nm = nomePd(p); for (var i = 0; i < k; i++) out.push(nm);
+        })(raiz, 0);
+        return out;
+      }
+    };
+  }
+  /* A biblioteca de leitura achata os subconjuntos abaixo do primeiro nível: as peças de todos os níveis
+     chegam soltas no nó do primeiro nível, na ordem da estrutura. Aqui a hierarquia é refeita a partir do STEP.
+     Só troca o nó se a contagem e os nomes dos corpos conferirem com a estrutura; senão, mantém a lista plana. */
+  function reconstruirArvore(raiz, est, nomesMalha) {
+    var refeitos = 0;
+    function refazer(no) {
+      var ms = no.meshes || [], fs = no.children || [];
+      if (ms.length && !fs.length) {
+        var p = est.pdDe(no.name);
+        if (p && (est.filhos.get(p) || []).length) {
+          var pos = 0, ok = true, conjs = 0;
+          var montar = function (q, nivel) {
+            if (nivel > 60 || !ok) { ok = false; return null; }
+            var nm = est.nomePd(q), fl = est.filhos.get(q);
+            if (fl && fl.length) {
+              var ch = []; fl.forEach(function (f) { var n = montar(f, nivel + 1); if (n) ch.push(n); });
+              if (!ch.length) return null;
+              conjs++;
+              return { name: nm, meshes: [], children: ch };
+            }
+            var k = est.nSolidos(q), meus = [];
+            for (var i = 0; i < k; i++) {
+              if (pos >= ms.length) { ok = false; return null; }
+              var mi = ms[pos++], nmMalha = nomesMalha[mi] || '';
+              if (est.ehProduto(nmMalha) && nmMalha !== nm) { ok = false; return null; }   // nome do corpo não confere com a peça esperada
+              meus.push(mi);
+            }
+            return k ? { name: nm, meshes: meus, children: [] } : null;
+          };
+          var novo = montar(p, 0);
+          if (ok && novo && pos === ms.length && conjs > 1) {         // só vale a pena se houver subconjunto abaixo deste nó
+            no.meshes = []; no.children = novo.children; refeitos++;
+          }
+        }
+        return;
+      }
+      fs.forEach(refazer);
+    }
+    refazer(raiz);
+    return refeitos;
+  }
+
+  function lerMateriais(bytes, base) {
     var saida = { porNome: new Map(), nPecas: 0, conflitos: 0, deduzidas: 0, motivo: '', seq: null, ehProduto: function () { return false; } };
     if (bytes.length > 250e6) { saida.motivo = 'grande'; return saida; }
-    var txt = new TextDecoder('latin1').decode(bytes);
+    var txt = base && base.txt || new TextDecoder('latin1').decode(bytes);
     if (!/'material property'/i.test(txt)) return saida;
-    var S = '\\s*', ID = '#(\\d+)', NUM = '([-+0-9.Ee]+)';
     // propriedades de material por definição de produto
     var props = [];
     todos(txt, new RegExp(ID + S + '=' + S + 'PROPERTY_DEFINITION' + S + '\\(' + S + "'material property'" + S + ',' + S + '(?:' + CADEIA + '|\\$)' + S + ',' + S + ID + S + '\\)', 'gi'), function (m) { props.push({ id: m[1], rot: (m[2] || '').toLowerCase(), def: m[3] }); });
@@ -351,13 +450,7 @@
     var medidas = new Map();
     todos(txt, new RegExp(ID + S + '=' + S + 'MEASURE_REPRESENTATION_ITEM' + S + '\\(' + S + CADEIA + S + ',' + S + '[A-Z_]+' + S + '\\(' + S + NUM + S + '\\)' + S + ',' + S + ID, 'g'), function (m) { medidas.set(m[1], { rot: m[2], v: parseFloat(m[3]), un: m[4] }); });
     todos(txt, new RegExp(ID + S + '=' + S + '\\(' + S + 'MEASURE_REPRESENTATION_ITEM' + S + '\\(' + S + '\\)' + S + 'MEASURE_WITH_UNIT' + S + '\\(' + S + '[A-Z_]+' + S + '\\(' + S + NUM + S + '\\)' + S + ',' + S + ID + S + '\\)' + S + 'REPRESENTATION_ITEM' + S + '\\(' + S + CADEIA, 'g'), function (m) { medidas.set(m[1], { rot: m[4], v: parseFloat(m[2]), un: m[3] }); });
-    // cadeia produto: definição -> formação -> produto (nome)
-    var pd = new Map(), form = new Map(), prod = new Map(), pds = new Map();
-    var TXT = '(?:' + CADEIA + '|\\$)';
-    todos(txt, new RegExp(ID + S + '=' + S + 'PRODUCT_DEFINITION(?:_WITH_ASSOCIATED_DOCUMENTS)?' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID, 'g'), function (m) { pd.set(m[1], m[4]); });
-    todos(txt, new RegExp(ID + S + '=' + S + 'PRODUCT_DEFINITION_FORMATION(?:_WITH_SPECIFIED_SOURCE)?' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID, 'g'), function (m) { form.set(m[1], m[4]); });
-    todos(txt, new RegExp(ID + S + '=' + S + 'PRODUCT' + S + '\\(' + S + CADEIA + S + ',' + S + TXT, 'g'), function (m) { prod.set(m[1], [textoStep(m[3] || ''), textoStep(m[2])]); });
-    todos(txt, new RegExp(ID + S + '=' + S + 'PRODUCT_DEFINITION_SHAPE' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID, 'g'), function (m) { pds.set(m[1], m[4]); });
+    var P = base && base.P || lerProdutos(txt), pd = P.pd, form = P.form, prod = P.prod, pds = P.pds;
     // unidades (só são lidas se houver densidade)
     var derivada = null, elem = null, unid = null, mcu = null, polegada = /CONVERSION_BASED_UNIT\s*\(\s*'INCH/i.test(txt);
     function lerUnidades() {
@@ -432,40 +525,10 @@
     });
     visto.forEach(function (mat, nm) { if (mat) saida.porNome.set(nm, mat); });
     if (!saida.porNome.size) return saida;
-    /* estrutura da montagem (para corpos que chegam sem o nome da peça, ex.: peça com sólido + esboço):
-       sequência de peças de um conjunto, na ordem do arquivo, com uma entrada por sólido */
-    var nomePd = function (id) { var pr = prod.get(form.get(pd.get(id))); return pr ? (pr[0] || pr[1]) : ''; };
-    var pdPorNome = new Map(), nomesProd = new Set();
-    pd.forEach(function (_, id) { var n = nomePd(id); if (n) { nomesProd.add(n); if (!pdPorNome.has(n)) pdPorNome.set(n, id); } });
-    var filhos = new Map();
-    todos(txt, new RegExp(ID + S + '=' + S + 'NEXT_ASSEMBLY_USAGE_OCCURRENCE' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID + S + ',' + S + ID, 'g'), function (m) { var l = filhos.get(m[5]); if (!l) { l = []; filhos.set(m[5], l); } l.push(m[6]); });
-    var repsDoPd = new Map();
-    todos(txt, new RegExp('SHAPE_DEFINITION_REPRESENTATION' + S + '\\(' + S + ID + S + ',' + S + ID + S + '\\)', 'g'), function (m) { var p = pds.get(m[1]); if (!p || !pd.has(p)) return; var l = repsDoPd.get(p); if (!l) { l = []; repsDoPd.set(p, l); } l.push(m[2]); });
-    var itensRep = new Map();
-    todos(txt, new RegExp(ID + S + '=' + S + '[A-Z_]*SHAPE_REPRESENTATION' + S + '\\(' + S + TXT + S + ',' + S + '\\(([^)]*)\\)', 'g'), function (m) { itensRep.set(m[1], (m[3].match(/\d+/g) || [])); });
-    var relRep = new Map();
-    todos(txt, new RegExp('[^_A-Z]SHAPE_REPRESENTATION_RELATIONSHIP' + S + '\\(' + S + TXT + S + ',' + S + TXT + S + ',' + S + ID + S + ',' + S + ID + S + '\\)', 'g'), function (m) {
-      [[m[3], m[4]], [m[4], m[3]]].forEach(function (par) { var l = relRep.get(par[0]); if (!l) { l = []; relRep.set(par[0], l); } l.push(par[1]); });
-    });
-    var solidos = new Set();
-    todos(txt, new RegExp(ID + S + '=' + S + '(?:MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS|FACETED_BREP)' + S + '\\(', 'g'), function (m) { solidos.add(m[1]); });
-    function nSolidos(p) {
-      var vistos = new Set(), n = 0;
-      (repsDoPd.get(p) || []).forEach(function (r) { [r].concat(relRep.get(r) || []).forEach(function (rr) { if (vistos.has(rr)) return; vistos.add(rr); (itensRep.get(rr) || []).forEach(function (it) { if (solidos.has(it)) n++; }); }); });
-      return n;
-    }
-    saida.ehProduto = function (nm) { return nomesProd.has(nm); };
-    saida.seq = function (nomeNo) {
-      var raiz = pdPorNome.get(nomeNo); if (!raiz) return null;
-      var out = [];
-      (function exp(p, nivel) {
-        if (nivel > 60 || out.length > 200000) return;
-        var fs = filhos.get(p);
-        if (fs && fs.length) { fs.forEach(function (f) { exp(f, nivel + 1); }); return; }
-        var k = nSolidos(p), nm = nomePd(p); for (var i = 0; i < k; i++) out.push(nm);
-      })(raiz, 0);
-      return out;
-    };
+    /* estrutura da montagem (para corpos que chegam sem o nome da peça, ex.: peça com sólido + esboço) */
+    var est = base && base.est || lerEstrutura(txt, P);
+    saida.ehProduto = est.ehProduto;
+    saida.seq = est.seq;
     return saida;
   }
 
@@ -484,10 +547,16 @@
       if (!res || !res.success) throw new Error('O arquivo não pôde ser lido. Verifique se é um STEP válido.');
       var tLeitura = Date.now() - t0;
       // materiais do arquivo: por nome da peça (nome da malha ou do nó que a contém)
-      var mats = null, matDe = [], nomeDe = [], porPosicao = 0;
+      var mats = null, matDe = [], nomeDe = [], porPosicao = 0, base = null, niveis = 0;
       if (ext === 'step' || ext === 'stp') {
-        progresso && progresso('Lendo materiais e densidades…', 0.38);
-        try { mats = lerMateriais(bytes); } catch (e) { mats = null; }
+        progresso && progresso('Lendo estrutura, materiais e densidades…', 0.38);
+        try {
+          if (bytes.length <= 250e6) {
+            var txt = new TextDecoder('latin1').decode(bytes), P = lerProdutos(txt);
+            base = { txt: txt, P: P, est: lerEstrutura(txt, P) };
+          }
+        } catch (e) { base = null; }
+        try { mats = lerMateriais(bytes, base); } catch (e) { mats = null; }
         if (mats && mats.porNome.size) (function andar(no) {
           var ms = no.meshes || [];
           ms.forEach(function (mi) { var m = res.meshes[mi]; matDe[mi] = mats.porNome.get(m && m.name) || mats.porNome.get(no.name) || matDe[mi] || null; });
@@ -506,6 +575,11 @@
           }
           (no.children || []).forEach(andar);
         })(res.root);
+        // subconjuntos em vários níveis (depois dos materiais, que usam a lista plana de cada nó)
+        if (base) {
+          try { niveis = reconstruirArvore(res.root, base.est, res.meshes.map(function (m) { return m ? m.name : ''; })); } catch (e) { niveis = 0; }
+        }
+        base = null;
       }
       var malhas = [], n = res.meshes.length;
       for (var i = 0; i < n; i++) {
@@ -516,12 +590,12 @@
         if (progresso && (i % 20 === 0 || i === n - 1)) progresso('Calculando arestas, áreas e volumes… ' + (i + 1) + ' de ' + n, 0.4 + 0.6 * (i + 1) / n);
       }
       var comMat = malhas.filter(function (m) { return m.mat; }).length;
-      return { raiz: res.root, malhas: malhas, qualidade: qualidade, tLeitura: tLeitura, tTotal: Date.now() - t0,
+      return { raiz: res.root, malhas: malhas, qualidade: qualidade, tLeitura: tLeitura, tTotal: Date.now() - t0, conjuntosRefeitos: niveis,
         materiais: mats ? { pecas: mats.nPecas, corpos: comMat, conflitos: mats.conflitos, deduzidas: mats.deduzidas, porPosicao: porPosicao, motivo: mats.motivo } : null };
     });
   }
 
-  G.SATUS_STEP = { processar: processar, processarMalha: processarMalha, lerMateriais: lerMateriais, transferiveis: transferiveis, QUALIDADES: QUALIDADES };
+  G.SATUS_STEP = { processar: processar, processarMalha: processarMalha, lerMateriais: lerMateriais, lerProdutos: lerProdutos, lerEstrutura: lerEstrutura, reconstruirArvore: reconstruirArvore, transferiveis: transferiveis, QUALIDADES: QUALIDADES };
 
   // modo worker
   if (typeof G.importScripts === 'function' && typeof G.document === 'undefined') {

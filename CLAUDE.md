@@ -1,10 +1,10 @@
 # SATUS Visualizador STEP: contexto para o Claude
 
-Leia este arquivo antes de alterar o projeto. Ele resume decisões, estado atual e pendências até 08/12/2026.
+Leia este arquivo antes de alterar o projeto. Ele resume decisões, estado atual e pendências até 08/12/2026 (v1.4.0).
 
 ## O que é
 
-Visualizador de arquivos STEP de uso interno da SATUS, em **HTML único** (cerca de 11 MB): abre no Edge ou Chrome, sem instalação e sem internet. Responsável: Vinícius Oliveira (Diretor). Versão atual: **v1.3.1** (01/12/2026).
+Visualizador de arquivos STEP de uso interno da SATUS, em **HTML único** (cerca de 11 MB): abre no Edge ou Chrome, sem instalação e sem internet. Responsável: Vinícius Oliveira (Diretor). Versão atual: **v1.4.0** (08/12/2026).
 
 - Repositório oficial: `viniciusO74/satus-visualizador-step` (privado, branch `main`).
 - Cópia de trabalho: `L:\Drives compartilhados\SATUS_DIREÇÃO\ESTUDOS\2026-12_VISUALIZADOR-STEP` (Drive compartilhado SATUS_DIREÇÃO).
@@ -20,7 +20,7 @@ Visualizador de arquivos STEP de uso interno da SATUS, em **HTML único** (cerca
 
 ## Arquitetura
 
-- `src/core.js`: núcleo, roda em Web Worker. Lê STEP/IGES/BREP com occt-import-js (OpenCASCADE em WASM); solda vértices; extrai arestas vivas e as classifica (reta, círculo/arco, curva); calcula área, volume e CG por corpo e área e perímetro por face; lê materiais e densidades do texto do STEP (`lerMateriais`).
+- `src/core.js`: núcleo, roda em Web Worker. Lê STEP/IGES/BREP com occt-import-js (OpenCASCADE em WASM); solda vértices; extrai arestas vivas e as classifica (reta, círculo/arco, curva); calcula área, volume e CG por corpo e área e perímetro por face; lê materiais e densidades do texto do STEP (`lerMateriais`); lê produtos e estrutura da montagem (`lerProdutos`, `lerEstrutura`) e refaz a árvore com todos os níveis (`reconstruirArvore`).
 - `src/app.js`: interface e visor 3D (three.js, three-mesh-bvh com `indirect: true`, pois a ordem dos triângulos define a face). Modos Corpo, Distância, Aresta, Área e Ângulo.
 - `src/template.html`: página e estilos (tokens do Manual de Marca).
 - `build.mjs`: empacota tudo (WASM, núcleo, fontes, logos) em `dist/SATUS_Visualizador_STEP.html`.
@@ -53,14 +53,14 @@ npm run build     # gera dist/SATUS_Visualizador_STEP.html
 
 ## Pendências
 
-1. **Release v1.3.1 no GitHub:** a tag não foi enviada. Criar a release `v1.3.1` pela interface do GitHub; o fluxo `build.yml` anexa o HTML.
-2. **Árvore com vários níveis:** a biblioteca achata subconjuntos abaixo do primeiro nível (ex.: C126015-C01001 contém C01002, C01003 e C01005). É possível reconstruir pela estrutura lida em `lerMateriais`. Aguarda decisão do usuário.
+1. **Releases v1.3.1 e v1.4.0 no GitHub:** o envio de tags pela sessão do Claude é recusado (403 do proxy). Criar as releases pela interface do GitHub (Releases > Draft a new release > nova tag `v1.3.1` no commit `2e363b6` e `v1.4.0` no último commit da `main`); o fluxo `build.yml` anexa o HTML.
+2. **Árvore com vários níveis: feita na v1.4.0.** A biblioteca entrega as peças de todos os níveis soltas no nó do primeiro nível, na ordem da estrutura. `reconstruirArvore` refaz a hierarquia pelas NEXT_ASSEMBLY_USAGE_OCCURRENCE e pela contagem de sólidos por peça; só troca o nó se a contagem e os nomes conferirem, senão mantém a lista plana. Roda depois da leitura de materiais (que usa a lista plana). Teste: `teste_hierarquia.step` (3 níveis, instância repetida). **Pendente:** validar com o STEP do Inventor (C126015-C051001) na máquina do usuário.
 3. **Acesso online do cliente (aguarda liberação; não implementar sem pedido):**
    - O cliente só visualiza e mede; o STEP continua indo pelo SharePoint.
    - Hospedar só a **malha convertida** (não o STEP) no Cloudflare R2, em link não listado (nome longo e aleatório), de preferência em subdomínio da SATUS ligado ao bucket.
    - Falta: modo "abrir por link" no visualizador, formato de malha convertida e script local que converte, envia ao R2 (API compatível com S3) e devolve o link.
    - Informações necessárias do usuário: nome do bucket e endereço público.
-4. Testar em Windows: arrastar o arquivo para o visor e o botão Copiar ainda não foram verificados na máquina do usuário.
+4. Testar em Windows: arrastar o arquivo para o visor, o botão Copiar e a árvore em vários níveis com STEP real do Inventor ainda não foram verificados na máquina do usuário.
 
 ## Regras do usuário que valem aqui
 

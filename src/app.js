@@ -10,7 +10,7 @@ THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
-const APP = { nome: 'Visualizador STEP', versao: '1.3.1', data: '01/12/2026' };
+const APP = { nome: 'Visualizador STEP', versao: '1.4.0', data: '08/12/2026' };
 const $ = (id) => document.getElementById(id);
 const V3 = THREE.Vector3;
 
