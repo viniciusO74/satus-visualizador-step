@@ -532,6 +532,67 @@
     return saida;
   }
 
+  /* etapa comum: materiais, árvore e medidas de cada corpo, a partir da saída da leitura
+     (biblioteca do navegador ou conversor local; mesmo formato: root, meshes[]) */
+  function processarResultado(res, bytes, ext, qualidade, progresso, t0, tLeitura) {
+    var params = QUALIDADES[qualidade] || QUALIDADES.normal;
+    // materiais do arquivo: por nome da peça (nome da malha ou do nó que a contém)
+    var mats = null, matDe = [], nomeDe = [], porPosicao = 0, base = null, niveis = 0;
+    if (ext === 'step' || ext === 'stp') {
+      progresso && progresso('Lendo estrutura, materiais e densidades…', 0.38);
+      try {
+        if (bytes.length <= 250e6) {
+          var txt = new TextDecoder('latin1').decode(bytes), P = lerProdutos(txt);
+          base = { txt: txt, P: P, est: lerEstrutura(txt, P) };
+        }
+      } catch (e) { base = null; }
+      try { mats = lerMateriais(bytes, base); } catch (e) { mats = null; }
+      if (mats && mats.porNome.size) (function andar(no) {
+        var ms = no.meshes || [];
+        ms.forEach(function (mi) { var m = res.meshes[mi]; matDe[mi] = mats.porNome.get(m && m.name) || mats.porNome.get(no.name) || matDe[mi] || null; });
+        // corpos sem o nome da peça: localiza a peça pela posição na estrutura do conjunto
+        var soltos = ms.filter(function (mi) { return !matDe[mi] && !mats.ehProduto(res.meshes[mi].name); });
+        var sq = soltos.length && mats.seq ? mats.seq(no.name) : null;
+        if (sq && sq.length === ms.length && ms.every(function (mi, k) { var nm = res.meshes[mi].name; return !mats.ehProduto(nm) || nm === sq[k]; })) {
+          ms.forEach(function (mi, k) { if (soltos.indexOf(mi) >= 0) { nomeDe[mi] = sq[k]; matDe[mi] = mats.porNome.get(sq[k]) || null; if (matDe[mi]) porPosicao++; } });
+        } else if (sq) {
+          // ordem não confere: usa a diferença (peças do conjunto que não apareceram pelo nome), se todas tiverem a mesma densidade
+          var cont = new Map(); sq.forEach(function (n) { cont.set(n, (cont.get(n) || 0) + 1); });
+          ms.forEach(function (mi) { var nm = res.meshes[mi].name; if (cont.get(nm)) cont.set(nm, cont.get(nm) - 1); });
+          var cand = []; cont.forEach(function (q, n) { if (q > 0) cand.push(mats.porNome.get(n) || null); });
+          if (cand.length && cand.every(function (c) { return c && Math.abs(c.dens - cand[0].dens) < 1e-6 * cand[0].dens && c.nome === cand[0].nome; }))
+            soltos.forEach(function (mi) { matDe[mi] = cand[0]; porPosicao++; });
+        }
+        (no.children || []).forEach(andar);
+      })(res.root);
+      // subconjuntos em vários níveis (depois dos materiais, que usam a lista plana de cada nó)
+      if (base) {
+        try { niveis = reconstruirArvore(res.root, base.est, res.meshes.map(function (m) { return m ? m.name : ''; })); } catch (e) { niveis = 0; }
+      }
+      base = null;
+    }
+    var malhas = [], n = res.meshes.length;
+    for (var i = 0; i < n; i++) {
+      malhas.push(processarMalha(res.meshes[i], params));
+      if (res.meshes[i].exato) aplicarExato(malhas[i], res.meshes[i].exato, res.meshes[i].fAreaExata);
+      malhas[i].mat = matDe[i] || null;
+      if (nomeDe[i]) malhas[i].nome = nomeDe[i];
+      res.meshes[i] = null;
+      if (progresso && (i % 20 === 0 || i === n - 1)) progresso('Calculando arestas, áreas e volumes… ' + (i + 1) + ' de ' + n, 0.4 + 0.6 * (i + 1) / n);
+    }
+    var comMat = malhas.filter(function (m) { return m.mat; }).length;
+    return { raiz: res.root, malhas: malhas, qualidade: qualidade, tLeitura: tLeitura, tTotal: Date.now() - t0, conjuntosRefeitos: niveis, origem: res.origem || 'navegador', exato: !!res.exato,
+      materiais: mats ? { pecas: mats.nPecas, corpos: comMat, conflitos: mats.conflitos, deduzidas: mats.deduzidas, porPosicao: porPosicao, motivo: mats.motivo } : null };
+  }
+
+  /* volume, área e CG exatos do kernel (conversor local) no lugar dos valores da malha */
+  function aplicarExato(r, ex, fArea) {
+    r.area = ex.area;
+    if (ex.solido && ex.volume > 0) { r.volume = ex.volume; r.cg = ex.cg; r.fechado = true; }
+    if (fArea) for (var f = 0; f < r.nFaces && f < fArea.length; f++) r.fArea[f] = fArea[f];
+    r.exato = true;
+  }
+
   var occtPromessa = null;
   function processar(bytes, nomeArq, qualidade, wasm, progresso) {
     var fabrica = G.occtimportjs;
@@ -545,63 +606,42 @@
       else if (ext === 'brep' || ext === 'brp') res = occt.ReadBrepFile(bytes, params);
       else res = occt.ReadStepFile(bytes, params);
       if (!res || !res.success) throw new Error('O arquivo não pôde ser lido. Verifique se é um STEP válido.');
-      var tLeitura = Date.now() - t0;
-      // materiais do arquivo: por nome da peça (nome da malha ou do nó que a contém)
-      var mats = null, matDe = [], nomeDe = [], porPosicao = 0, base = null, niveis = 0;
-      if (ext === 'step' || ext === 'stp') {
-        progresso && progresso('Lendo estrutura, materiais e densidades…', 0.38);
-        try {
-          if (bytes.length <= 250e6) {
-            var txt = new TextDecoder('latin1').decode(bytes), P = lerProdutos(txt);
-            base = { txt: txt, P: P, est: lerEstrutura(txt, P) };
-          }
-        } catch (e) { base = null; }
-        try { mats = lerMateriais(bytes, base); } catch (e) { mats = null; }
-        if (mats && mats.porNome.size) (function andar(no) {
-          var ms = no.meshes || [];
-          ms.forEach(function (mi) { var m = res.meshes[mi]; matDe[mi] = mats.porNome.get(m && m.name) || mats.porNome.get(no.name) || matDe[mi] || null; });
-          // corpos sem o nome da peça: localiza a peça pela posição na estrutura do conjunto
-          var soltos = ms.filter(function (mi) { return !matDe[mi] && !mats.ehProduto(res.meshes[mi].name); });
-          var sq = soltos.length && mats.seq ? mats.seq(no.name) : null;
-          if (sq && sq.length === ms.length && ms.every(function (mi, k) { var nm = res.meshes[mi].name; return !mats.ehProduto(nm) || nm === sq[k]; })) {
-            ms.forEach(function (mi, k) { if (soltos.indexOf(mi) >= 0) { nomeDe[mi] = sq[k]; matDe[mi] = mats.porNome.get(sq[k]) || null; if (matDe[mi]) porPosicao++; } });
-          } else if (sq) {
-            // ordem não confere: usa a diferença (peças do conjunto que não apareceram pelo nome), se todas tiverem a mesma densidade
-            var cont = new Map(); sq.forEach(function (n) { cont.set(n, (cont.get(n) || 0) + 1); });
-            ms.forEach(function (mi) { var nm = res.meshes[mi].name; if (cont.get(nm)) cont.set(nm, cont.get(nm) - 1); });
-            var cand = []; cont.forEach(function (q, n) { if (q > 0) cand.push(mats.porNome.get(n) || null); });
-            if (cand.length && cand.every(function (c) { return c && Math.abs(c.dens - cand[0].dens) < 1e-6 * cand[0].dens && c.nome === cand[0].nome; }))
-              soltos.forEach(function (mi) { matDe[mi] = cand[0]; porPosicao++; });
-          }
-          (no.children || []).forEach(andar);
-        })(res.root);
-        // subconjuntos em vários níveis (depois dos materiais, que usam a lista plana de cada nó)
-        if (base) {
-          try { niveis = reconstruirArvore(res.root, base.est, res.meshes.map(function (m) { return m ? m.name : ''; })); } catch (e) { niveis = 0; }
-        }
-        base = null;
-      }
-      var malhas = [], n = res.meshes.length;
-      for (var i = 0; i < n; i++) {
-        malhas.push(processarMalha(res.meshes[i], params));
-        malhas[i].mat = matDe[i] || null;
-        if (nomeDe[i]) malhas[i].nome = nomeDe[i];
-        res.meshes[i] = null;
-        if (progresso && (i % 20 === 0 || i === n - 1)) progresso('Calculando arestas, áreas e volumes… ' + (i + 1) + ' de ' + n, 0.4 + 0.6 * (i + 1) / n);
-      }
-      var comMat = malhas.filter(function (m) { return m.mat; }).length;
-      return { raiz: res.root, malhas: malhas, qualidade: qualidade, tLeitura: tLeitura, tTotal: Date.now() - t0, conjuntosRefeitos: niveis,
-        materiais: mats ? { pecas: mats.nPecas, corpos: comMat, conflitos: mats.conflitos, deduzidas: mats.deduzidas, porPosicao: porPosicao, motivo: mats.motivo } : null };
+      return processarResultado(res, bytes, ext, qualidade, progresso, t0, Date.now() - t0);
     });
   }
 
-  G.SATUS_STEP = { processar: processar, processarMalha: processarMalha, lerMateriais: lerMateriais, lerProdutos: lerProdutos, lerEstrutura: lerEstrutura, reconstruirArvore: reconstruirArvore, transferiveis: transferiveis, QUALIDADES: QUALIDADES };
+  /* malha SATUS (formato 1, gerada pelo conversor local; ver docs/FORMATO_MALHA.md) -> mesma estrutura da biblioteca */
+  function lerMalhaSatus(buf) {
+    var u8 = new Uint8Array(buf), dv = new DataView(buf);
+    var ass = String.fromCharCode.apply(null, u8.subarray(0, 8));
+    if (ass !== 'SATUSMSH') throw new Error('Resposta do conversor em formato desconhecido.');
+    var versao = dv.getUint32(8, true), n = dv.getUint32(12, true);
+    if (versao !== 1) throw new Error('Formato de malha versão ' + versao + ' não suportado. Atualize o visualizador.');
+    var cab = JSON.parse(new TextDecoder('utf-8').decode(u8.subarray(16, 16 + n))), base = 16 + n;
+    function bloco(r, Tipo) { return r ? new Tipo(buf.slice(base + r[0], base + r[0] + r[1])) : null; }
+    var meshes = cab.malhas.map(function (m) {
+      var fi = bloco(m.fIni, Uint32Array), ff = bloco(m.fFim, Uint32Array), faces = [];
+      for (var k = 0; k < fi.length; k++) faces.push({ first: fi[k], last: ff[k], color: (m.fCor && m.fCor[k]) || null });
+      return { name: m.nome || '', color: m.cor || null, attributes: { position: { array: bloco(m.pos, Float32Array) } }, index: { array: bloco(m.idx, Uint32Array) },
+        brep_faces: faces, exato: m.exato || null, fAreaExata: bloco(m.fArea, Float64Array) };
+    });
+    return { root: cab.raiz, meshes: meshes, cab: cab };
+  }
+  function processarMalhaSatus(buf, bytes, nomeArq, qualidade, progresso) {
+    var t0 = Date.now();
+    progresso && progresso('Lendo a malha convertida…', 0.05);
+    var lida = lerMalhaSatus(buf), res = { root: lida.root, meshes: lida.meshes, origem: 'conversor', exato: true };
+    var ext = (nomeArq.split('.').pop() || '').toLowerCase();
+    return Promise.resolve(processarResultado(res, bytes, ext, lida.cab.qualidade || qualidade, progresso, t0, Date.now() - t0));
+  }
+
+  G.SATUS_STEP = { processar: processar, processarMalhaSatus: processarMalhaSatus, lerMalhaSatus: lerMalhaSatus, processarMalha: processarMalha, lerMateriais: lerMateriais, lerProdutos: lerProdutos, lerEstrutura: lerEstrutura, reconstruirArvore: reconstruirArvore, transferiveis: transferiveis, QUALIDADES: QUALIDADES };
 
   // modo worker
   if (typeof G.importScripts === 'function' && typeof G.document === 'undefined') {
     G.onmessage = function (ev) {
-      var d = ev.data;
-      processar(d.bytes, d.nome, d.qualidade, d.wasm, function (txt, fr) { G.postMessage({ tipo: 'progresso', txt: txt, fr: fr }); })
+      var d = ev.data, prog = function (txt, fr) { G.postMessage({ tipo: 'progresso', txt: txt, fr: fr }); };
+      (d.malha ? processarMalhaSatus(d.malha, d.bytes, d.nome, d.qualidade, prog) : processar(d.bytes, d.nome, d.qualidade, d.wasm, prog))
         .then(function (r) { G.postMessage({ tipo: 'ok', res: r }, transferiveis(r)); })
         .catch(function (err) { G.postMessage({ tipo: 'erro', msg: String(err && err.message || err) }); });
     };

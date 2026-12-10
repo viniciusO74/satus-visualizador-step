@@ -1,0 +1,15 @@
+[project]
+name = "satus-conversor-step"
+description = "SATUS Conversor STEP: converte STEP em malha para o SATUS Visualizador STEP, com OpenCASCADE nativo."
+requires-python = ">=3.12"
+dynamic = ["version"]
+dependencies = ["cadquery-ocp==8.0.1.1.0", "numpy>=2.0", "pystray>=0.19", "pillow>=10"]
+
+[project.scripts]
+satus-conversor = "satus_conversor.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "satus_conversor.__version__" }
+
+[tool.setuptools.package-data]
+satus_conversor = ["satus.ico"]

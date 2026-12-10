@@ -10,7 +10,7 @@ THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
-const APP = { nome: 'Visualizador STEP', versao: '1.4.0', data: '08/12/2026' };
+const APP = { nome: 'Visualizador STEP', versao: '1.5.0', data: '10/12/2026' };
 const $ = (id) => document.getElementById(id);
 const V3 = THREE.Vector3;
 
@@ -230,7 +230,7 @@ function prepararNucleo() {
   textoNucleo = dec.decode(b64Bytes('d-occt')) + '\n;' + dec.decode(b64Bytes('d-core'));
   wasmBytes = b64Bytes('d-wasm');
 }
-function processarArquivo(bytes, nome, qualidade, progresso) {
+function processarArquivo(bytes, nome, qualidade, progresso, malha) {
   prepararNucleo();
   return new Promise((ok, falha) => {
     let viaPagina = false;
@@ -240,7 +240,7 @@ function processarArquivo(bytes, nome, qualidade, progresso) {
     if (viaPagina) {
       try {
         if (!window.SATUS_STEP) (0, eval)(textoNucleo);
-        window.SATUS_STEP.processar(bytes, nome, qualidade, wasmBytes, progresso).then(ok, falha);
+        (malha ? window.SATUS_STEP.processarMalhaSatus(malha, bytes, nome, qualidade, progresso) : window.SATUS_STEP.processar(bytes, nome, qualidade, wasmBytes, progresso)).then(ok, falha);
       } catch (e) { falha(e); }
       return;
     }
@@ -251,9 +251,49 @@ function processarArquivo(bytes, nome, qualidade, progresso) {
       else falha(new Error(d.msg));
     };
     worker.onerror = (ev) => { worker = null; falha(new Error(ev.message || 'Falha no processamento do arquivo.')); };
-    worker.postMessage({ bytes, nome, qualidade, wasm: wasmEnviado ? null : wasmBytes });
-    wasmEnviado = true;
+    if (malha) worker.postMessage({ bytes, nome, qualidade, malha }, [malha]);
+    else { worker.postMessage({ bytes, nome, qualidade, wasm: wasmEnviado ? null : wasmBytes }); wasmEnviado = true; }
   });
+}
+/* ---------------- conversor local (SATUS Conversor STEP, instalado nesta máquina) ----------------
+   Quando ativo, o STEP é convertido pelo OpenCASCADE nativo (vários núcleos): abre bem mais rápido e
+   volume, área e CG vêm exatos do kernel. Sem ele, a leitura é feita aqui no navegador, como antes. */
+const CONV = { url: 'http://127.0.0.1:47812', info: null };
+async function verificarConversor() {
+  try {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 1500);
+    const r = await fetch(CONV.url + '/estado', { signal: ctl.signal, cache: 'no-store' });
+    clearTimeout(t);
+    const j = r.ok ? await r.json() : null;
+    CONV.info = j && j.formato === 1 ? j : null;
+  } catch (e) { CONV.info = null; }
+  mostrarConversor();
+  return CONV.info;
+}
+function mostrarConversor() {
+  const el = $('conv-estado'), ok = !!CONV.info;
+  el.classList.toggle('ativo', ok);
+  el.textContent = ok ? 'Conversor local ativo: abertura rápida e medidas exatas' : 'Conversor local não encontrado: leitura no navegador, mais lenta';
+  el.title = ok ? `SATUS Conversor STEP ${CONV.info.versao}, nesta máquina` : 'Instale ou inicie o SATUS Conversor STEP para abrir arquivos grandes mais rápido';
+}
+async function converterLocal(a) {
+  const ini = performance.now();
+  const pr = setInterval(async () => {
+    try { const j = await (await fetch(CONV.url + '/progresso', { cache: 'no-store' })).json(); if (j.ativo && j.txt) progresso(`${j.txt} · ${nf(j.segundos, 0)} s`, 0.03 + 0.8 * j.fr); } catch (e) { /* segue esperando a conversão */ }
+  }, 700);
+  try {
+    progresso('Enviando ao conversor local…', 0.02);
+    const r = await fetch(`${CONV.url}/converter?qualidade=${encodeURIComponent(E.qualidade)}`, {
+      method: 'POST', body: a.bytes, headers: { 'Content-Type': 'application/octet-stream', 'X-Nome-Arquivo': encodeURIComponent(a.nome) }
+    });
+    if (!r.ok) {
+      let msg = 'erro ' + r.status; try { msg = (await r.json()).erro || msg; } catch (e) { /* resposta sem JSON */ }
+      const err = new Error(msg); err.status = r.status; throw err;
+    }
+    const buf = await r.arrayBuffer();
+    progresso(`Convertido em ${nf((performance.now() - ini) / 1000, 1)} s. Montando…`, 0.85);
+    return buf;
+  } finally { clearInterval(pr); }
 }
 function progresso(txt, fr) {
   $('carregando').classList.remove('oculto');
@@ -276,7 +316,17 @@ async function abrirArquivo(file) {
 async function carregar() {
   const a = E.arquivo; if (!a) return;
   const t0 = performance.now();
-  const res = await processarArquivo(a.bytes, a.nome, E.qualidade, progresso);
+  const ext = (a.nome.split('.').pop() || '').toLowerCase();
+  let res = null;
+  if ((ext === 'step' || ext === 'stp') && (CONV.info || await verificarConversor())) {
+    try { res = await processarArquivo(a.bytes, a.nome, E.qualidade, progresso, await converterLocal(a)); }
+    catch (e) {
+      if (e.status === 422) throw e;                       // arquivo inválido: o navegador também não leria
+      aviso('Conversor local indisponível (' + (e.message || e) + '). Abrindo no navegador, mais lento.');
+      await verificarConversor();
+    }
+  }
+  if (!res) res = await processarArquivo(a.bytes, a.nome, E.qualidade, progresso);
   progresso('Montando a cena…', 1);
   await new Promise((r) => setTimeout(r, 20));
   montarCena(res);
@@ -284,7 +334,7 @@ async function carregar() {
   document.title = a.nome + ' · SATUS Visualizador STEP';
   $('vazio').classList.add('oculto');
   const nTri = E.corpos.reduce((s, c) => s + c.d.nTri, 0);
-  $('estado').textContent = `${E.corpos.length} corpo(s) · ${nTri.toLocaleString('pt-BR')} triângulos · ${nf(a.tamanho / 1048576, 1)} MB · aberto em ${nf((performance.now() - t0) / 1000, 1)} s`;
+  $('estado').textContent = `${E.corpos.length} corpo(s) · ${nTri.toLocaleString('pt-BR')} triângulos · ${nf(a.tamanho / 1048576, 1)} MB · aberto em ${nf((performance.now() - t0) / 1000, 1)} s · ${E.exato ? 'conversor local, medidas exatas' : 'leitura no navegador'}`;
 }
 
 function limparCena() {
@@ -324,7 +374,7 @@ function montarCena(res) {
     grupoCorpos.add(mesh, linhas);
     E.corpos.push(corpo);
   });
-  E.raiz = res.raiz; E.materiais = res.materiais || null;
+  E.raiz = res.raiz; E.materiais = res.materiais || null; E.exato = !!res.exato;
   infoMateriais();
   aplicarTransparencia();
   montarArvore();
@@ -742,7 +792,8 @@ function textoResultados() {
   E.selFaces.forEach((f, i) => L.push(`Face ${i + 1}: ${fArea(f.corpo.d.fArea[f.face])}`));
   if (E.selFaces.length > 1) L.push('Área total: ' + fArea(E.selFaces.reduce((t, f) => t + f.corpo.d.fArea[f.face], 0)));
   E.medAng.forEach((m, i) => L.push(`A${i + 1}: ${fAng(m.ang)} (${m.desc})`));
-  L.push('Valores calculados pela malha (precisão ' + $('qualidade').selectedOptions[0].textContent + ').');
+  if (E.exato) L.push('Volume, área e centro de gravidade exatos do CAD (conversor local); distâncias, arestas e ângulos pela malha (precisão ' + $('qualidade').selectedOptions[0].textContent + ').');
+  else L.push('Valores calculados pela malha (precisão ' + $('qualidade').selectedOptions[0].textContent + ').');
   return L.join('\n');
 }
 
@@ -871,4 +922,6 @@ criarControles();
 aplicarTema(prefs.ler('tema', 'claro'));
 aplicarBarras(); enquadrar('iso');
 atualizarPropriedades(); desenharPainel();
-window.SATUS_VISOR = { E, abrirArquivo, enquadrar, definirModo, capturar, clicar, paraTela };   // apoio a testes
+verificarConversor();
+window.addEventListener('focus', () => { if (!E.carregando) verificarConversor(); });
+window.SATUS_VISOR = { E, CONV, verificarConversor, abrirArquivo, enquadrar, definirModo, capturar, clicar, paraTela };   // apoio a testes

@@ -1,4 +1,14 @@
+# dependências e saídas geradas
 node_modules/
-dist/
-test/*.png
-test/grande.step
+visualizador/dist/
+conversor/dist/
+conversor/build/
+pacote/
+__pycache__/
+*.pyc
+*.satusmalha
+
+# arquivos de teste grandes ou de clientes (nunca versionar STEP de cliente)
+visualizador/test/*.png
+visualizador/test/grande.step
+*.stp.local

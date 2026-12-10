@@ -1,0 +1,21 @@
+﻿SATUS Conversor STEP + SATUS Visualizador STEP
+==============================================
+
+Instalar (cada usuário, sem administrador):
+  1. Extraia este zip inteiro numa pasta local (não rode de dentro do zip).
+  2. Clique duas vezes em instalar.cmd.
+  3. Ao final deve aparecer "OK: SATUS Conversor STEP ... ativo" e o ícone SATUS perto do relógio.
+
+O que é instalado:
+  - Conversor em %LOCALAPPDATA%\Programs\SATUS\ConversorSTEP, iniciando com o Windows.
+  - Atalhos no Menu Iniciar > SATUS: "SATUS Conversor STEP" e "SATUS Visualizador STEP".
+
+Uso: abra o SATUS Visualizador STEP. Abaixo de "Precisão da malha" deve aparecer
+"Conversor local ativo". Os arquivos STEP passam a abrir pelo conversor (mais rápido, medidas exatas).
+O conversor só atende este computador (127.0.0.1); nenhum arquivo sai da máquina.
+
+Se o navegador perguntar sobre acesso à rede local / dispositivos locais, escolha Permitir.
+
+Remover: desinstalar.cmd.
+Registro de funcionamento: %LOCALAPPDATA%\SATUS\ConversorSTEP\conversor.log
+Documentação completa: repositório viniciusO74/satus-visualizador-step, pasta docs/.

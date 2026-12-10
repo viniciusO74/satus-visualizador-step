@@ -1,6 +1,6 @@
 {
   "name": "satus-visualizador-step",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "SATUS Visualizador STEP: visualizador de arquivos STEP em HTML unico, com medicao de distancias, arestas, areas e peso.",
   "scripts": {

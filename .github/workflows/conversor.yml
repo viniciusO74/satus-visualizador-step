@@ -1,0 +1,95 @@
+name: Conversor
+
+# Testa o conversor (Linux e Windows), gera o pacote de instalação para Windows e o testa:
+# instala, verifica o serviço e converte um STEP de teste pelo endereço local.
+# O pacote fica em Actions > (execução) > Artifacts. Em tag conversor-vX.Y.Z vai também para Releases.
+on:
+  push:
+    branches: [main]
+    paths: ['conversor/**', 'visualizador/**', '.github/workflows/conversor.yml']
+    tags: ['conversor-v*']
+  pull_request:
+    paths: ['conversor/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: conversor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: conversor/requirements*.txt
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+
+  pacote-windows:
+    needs: testes
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: conversor/requirements*.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Dependências
+        working-directory: conversor
+        run: pip install -r requirements-dev.txt
+      - name: Testes no Windows
+        working-directory: conversor
+        run: python -m unittest discover -s tests -v
+      - name: Visualizador (HTML)
+        working-directory: visualizador
+        run: |
+          npm ci
+          npm run build
+      - name: Executável (PyInstaller)
+        working-directory: conversor
+        run: pyinstaller empacotamento/satus_conversor.spec --noconfirm
+      - name: Montar pacote
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path conversor/satus_conversor/__init__.py -Pattern "__version__ = '(.+)'").Matches[0].Groups[1].Value
+          $nome = "SATUS_Conversor_STEP_v$v"
+          New-Item -ItemType Directory -Path "pacote/$nome" | Out-Null
+          Copy-Item -Recurse conversor/dist/SATUS_Conversor_STEP "pacote/$nome/"
+          Copy-Item conversor/empacotamento/instalador/* "pacote/$nome/"
+          Copy-Item visualizador/dist/SATUS_Visualizador_STEP.html "pacote/$nome/"
+          Compress-Archive -Path "pacote/$nome" -DestinationPath "pacote/$nome.zip" -CompressionLevel Optimal
+          "NOME=$nome" | Out-File -Append $env:GITHUB_ENV
+          Get-Item "pacote/$nome.zip" | Select-Object Name, Length
+      - name: Testar instalação, serviço e conversão
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "pacote/$env:NOME/instalar.ps1"
+          if ($LASTEXITCODE -ne 0) { throw 'instalar.ps1 falhou' }
+          $e = Invoke-RestMethod http://127.0.0.1:47812/estado
+          "Estado: $($e | ConvertTo-Json -Compress)"
+          $h = @{ Origin = 'null'; 'X-Nome-Arquivo' = 'teste_montagem.step' }
+          $r = Invoke-WebRequest -Method Post -Uri 'http://127.0.0.1:47812/converter?qualidade=normal' -InFile visualizador/test/teste_montagem.step -Headers $h -ContentType 'application/octet-stream'
+          $b = $r.Content
+          $ass = [System.Text.Encoding]::ASCII.GetString($b, 0, 8)
+          if ($ass -ne 'SATUSMSH') { throw "Resposta inesperada: $ass" }
+          "Conversão OK: $($b.Length) bytes em $($r.Headers['X-Tempo-Conversao']) s"
+          powershell -NoProfile -ExecutionPolicy Bypass -File "pacote/$env:NOME/desinstalar.ps1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NOME }}
+          path: pacote/${{ env.NOME }}.zip
+          compression-level: 0
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: pacote/${{ env.NOME }}.zip

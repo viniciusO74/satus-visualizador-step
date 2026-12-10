@@ -1,0 +1,40 @@
+name: Visualizador
+
+# Testa e gera o HTML único. Em tag vX.Y.Z (ou visualizador-vX.Y.Z) publica o HTML em Releases.
+on:
+  push:
+    branches: [main]
+    paths: ['visualizador/**', '.github/workflows/visualizador.yml']
+    tags: ['v*', 'visualizador-v*']
+  pull_request:
+    paths: ['visualizador/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: visualizador
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: visualizador/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SATUS_Visualizador_STEP
+          path: visualizador/dist/SATUS_Visualizador_STEP.html
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: visualizador/dist/SATUS_Visualizador_STEP.html

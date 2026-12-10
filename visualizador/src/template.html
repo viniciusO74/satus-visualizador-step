@@ -109,6 +109,9 @@
   input.erro{border-color:var(--perigo);outline:2px solid var(--perigo)}
   input:focus-visible,select:focus-visible{outline:2px solid var(--verde);outline-offset:1px}
   .nota{font-size:13.33px;line-height:18px;color:var(--suave);margin:0 0 12px}
+  .conv{margin:8px 0 0;display:flex;gap:6px;align-items:baseline}
+  .conv::before{content:'';flex:0 0 8px;height:8px;border-radius:50%;background:var(--suave);opacity:.6}
+  .conv.ativo::before{background:var(--verde);opacity:1}
   .vazio{color:var(--suave);margin:0}
   /* botões: 32 px, raio 6 px, sombra de 2 px na base, sem desfoque */
   button.b{height:32px;min-width:24px;padding:0 16px;border-radius:var(--r-controle);border:1px solid var(--ink);background:var(--sup);color:var(--ink);cursor:pointer;font:inherit;font-size:14.67px;font-weight:700;box-shadow:var(--sombra-botao);white-space:nowrap}
@@ -187,6 +190,7 @@
     <input type="file" id="arq" class="oculto" accept=".step,.stp,.iges,.igs,.brep,.brp">
     <div class="lin"><label for="qualidade">Precisão da malha</label>
       <select id="qualidade"><option value="rapida">Rápida</option><option value="normal">Normal</option><option value="alta">Alta</option></select></div>
+    <p id="conv-estado" class="nota conv" role="status"></p>
   </div>
   <div class="lat-arv">
     <div class="arv-topo"><div class="lat-grupo">Estrutura</div><button class="acao" id="bt-arv-todos" aria-expanded="true" title="Recolher ou expandir todos os conjuntos da estrutura">Recolher tudo</button></div>
@@ -259,12 +263,13 @@
   <div class="caixa sobre">
     <div class="card-topo"><h2 id="t-sobre" style="font-size:14.67px;text-transform:uppercase;letter-spacing:.4px;margin:0">Sobre o Visualizador STEP</h2><button class="b" id="bt-fechar-sobre">Fechar</button></div>
     <p id="versao-sobre" class="nota"></p>
-    <p>Ferramenta de uso interno da SATUS para abrir arquivos STEP (.step, .stp), IGES e BREP, medir distâncias, arestas, ângulos e áreas e estimar o peso. É um arquivo único: abre no navegador (Edge ou Chrome), sem instalação e sem internet. O modelo é lido neste computador e não é enviado a lugar algum.</p>
+    <p>Ferramenta de uso interno da SATUS para abrir arquivos STEP (.step, .stp), IGES e BREP, medir distâncias, arestas, ângulos e áreas e estimar o peso. É um arquivo único: abre no navegador (Edge ou Chrome), sem internet. O modelo é lido neste computador e não é enviado a lugar algum.</p>
     <h3>Como os valores são calculados</h3>
     <ul>
-      <li>O arquivo é convertido em uma malha de triângulos. Volume, área e centro de gravidade saem dessa malha, não da geometria exata do CAD.</li>
+      <li>Com o SATUS Conversor STEP ativo nesta máquina (indicação abaixo de "Precisão da malha"), o arquivo é lido pelo OpenCASCADE instalado, com vários núcleos: abre bem mais rápido e volume, área de superfície, área de cada face e centro de gravidade vêm exatos do kernel CAD. O arquivo vai só ao conversor deste computador (endereço 127.0.0.1); nada sai da máquina.</li>
+      <li>Sem o conversor, o arquivo é lido aqui no navegador e convertido em uma malha de triângulos; volume, área e centro de gravidade saem dessa malha, não da geometria exata do CAD.</li>
       <li>Faces planas, arestas retas, raios e diâmetros de círculos e arcos são exatos.</li>
-      <li>Superfícies curvas têm erro que depende da precisão da malha. Erro de volume medido contra o kernel CAD exato: em peças de teste (duto cilíndrico, cone e esfera), Rápida até 2,7%, Normal até 0,2% e Alta até 0,05%; em duto de chapa Ø 2500, 0,04% na Normal; em seis arquivos STEP de referência (CAx-IF), de 0,001% a 0,07% na Normal.</li>
+      <li>Na leitura pelo navegador, superfícies curvas têm erro que depende da precisão da malha. Erro de volume medido contra o kernel CAD exato: em peças de teste (duto cilíndrico, cone e esfera), Rápida até 2,7%, Normal até 0,2% e Alta até 0,05%; em duto de chapa Ø 2500, 0,04% na Normal; em seis arquivos STEP de referência (CAx-IF), de 0,001% a 0,07% na Normal.</li>
       <li>Peso = volume × densidade de cada corpo. A densidade vem do material gravado no arquivo STEP, por peça, quando o CAD de origem a exporta; os corpos sem material usam a densidade padrão informada no painel. A tabela Materiais mostra o que foi importado. O centro de gravidade é ponderado pela massa.</li>
       <li>Corpos de superfície aberta (sem volume fechado) não entram no volume nem no peso.</li>
       <li>Para valor contratual ou de fabricação, confirme no CAD de origem.</li>
@@ -279,11 +284,11 @@
     </ul>
     <h3>Limites conhecidos</h3>
     <ul>
-      <li>A leitura é mais lenta que a de um CAD: no ambiente de teste, um STEP de 32 MB com 1.000 corpos levou cerca de 1 minuto. Arquivos de centenas de MB podem levar vários minutos ou não abrir, por limite de memória do navegador.</li>
+      <li>Sem o conversor local, a leitura é lenta: no ambiente de teste, um STEP de 41 MB com 1.000 corpos levou 83 s no navegador e cerca de 25 s com o conversor. Arquivos de centenas de MB podem não abrir no navegador, por limite de memória.</li>
       <li>Não edita nem salva o modelo; não mede distância mínima entre superfícies curvas.</li>
     </ul>
     <h3>Componentes de terceiros</h3>
-    <p>occt-import-js e Open CASCADE Technology (LGPL 2.1), three.js e three-mesh-bvh (MIT), fonte Figtree (SIL OFL 1.1). Identidade visual conforme o Manual de Marca STS-SG-MN-003.</p>
+    <p>occt-import-js e Open CASCADE Technology (LGPL 2.1; no conversor local, via cadquery-ocp), three.js e three-mesh-bvh (MIT), fonte Figtree (SIL OFL 1.1). Identidade visual conforme o Manual de Marca STS-SG-MN-003.</p>
   </div>
 </div>
 <div class="toast" id="toast" role="status"></div>
