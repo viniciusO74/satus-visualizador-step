@@ -5,7 +5,7 @@ Ferramenta interna da SATUS para abrir arquivos STEP, medir distâncias, arestas
 | Parte | O que é | Versão |
 |---|---|---|
 | [`visualizador/`](visualizador/) | Visualizador em **HTML único** (cerca de 11 MB): abre no Edge ou Chrome, sem internet. | 1.5.1 |
-| [`conversor/`](conversor/) | **SATUS Conversor STEP**: programa para Windows (C++) que roda em segundo plano e converte o STEP com OpenCASCADE nativo, em vários núcleos. Cerca de 50 MB instalados e 5 MB de memória parado. O visualizador usa o conversor quando ele está ativo na máquina. | 2.0.0 |
+| [`conversor/`](conversor/) | **SATUS Conversor STEP**: programa para Windows (C++) que roda em segundo plano e converte o STEP com OpenCASCADE nativo, em vários núcleos. Cerca de 50 MB instalados e 13 MB de memória parado. O visualizador usa o conversor quando ele está ativo na máquina. | 2.0.0 |
 
 Com o conversor, um STEP de 41 MB com 1.000 peças abriu em 23 s, contra 87 s só no navegador (ambiente de teste com 2 núcleos). Volume, área e centro de gravidade passam a vir exatos do kernel CAD. Sem o conversor, o visualizador funciona como antes.
 

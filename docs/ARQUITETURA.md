@@ -27,7 +27,7 @@
 
 | Arquivo | Função |
 |---|---|
-| `servico.cpp` | `SATUS_Conversor_STEP.exe`. Servidor HTTP local (cpp-httplib) com `/estado`, `/progresso` e `/converter`, uma conversão por vez, controle de origem (CORS) e cabeçalho de rede privada. Grava o STEP recebido em arquivo temporário, chama o motor, repassa o progresso e envia a malha em blocos. **Não carrega o OpenCASCADE**: parado, cerca de 5 MB de memória. |
+| `servico.cpp` | `SATUS_Conversor_STEP.exe`. Servidor HTTP local (cpp-httplib) com `/estado`, `/progresso` e `/converter`, uma conversão por vez, controle de origem (CORS) e cabeçalho de rede privada. Grava o STEP recebido em arquivo temporário, chama o motor, repassa o progresso e envia a malha em blocos. **Não carrega o OpenCASCADE**: parado, cerca de 13 MB de memória no Windows. |
 | `motor.cpp`, `conversao.cpp` | `satus_motor.exe`, um processo por arquivo. Lê o STEP com `STEPCAFControl_Reader` (nomes, cores e estrutura completa). Faz a malha de todas as peças únicas numa só chamada paralela (`BRepMesh_IncrementalMesh`, deflexão relativa à diagonal do modelo, igual ao navegador). Extrai os triângulos por face e calcula volume, área, área de cada face e CG (`BRepGProp`) em paralelo. Monta a árvore aplicando a posição de cada instância e grava a malha SATUS direto no arquivo, instância a instância. Informa o progresso na saída padrão e termina, devolvendo toda a memória ao sistema. |
 | `processo.cpp` | Executa o motor e lê a saída dele (Windows e Linux). |
 | `bandeja.cpp` | Ícone na área de notificação, com versão, porta, "Abrir pasta de registros" e "Sair". Recoloca o ícone se o Explorer reiniciar. |

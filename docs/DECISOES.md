@@ -11,7 +11,7 @@ Registro das decisões do responsável (Vinícius Oliveira), com data e motivo.
 | 08/12/2026 | Árvore com todos os níveis de subconjuntos (v1.4.0) | A biblioteca do navegador achatava os níveis abaixo do primeiro |
 | 10/12/2026 | Conversor local instalado (OpenCASCADE nativo), mantendo o HTML como visualizador (v1.5.0 + conversor 1.0.0) | Arquivos grandes demoravam mais de 1 minuto. A instalação foi aceita; o HTML continua para a integração com o Atlas e a visualização pelo cliente |
 | 10/12/2026 | Colab ou Kaggle descartados como conversor do dia a dia | Mais lentos no total (ambiente recriado a cada sessão), fluxo manual e arquivo do cliente fora da máquina |
-| 11/12/2026 | Conversor reescrito em C++ com OpenCASCADE sem VTK (conversor 2.0.0), em dois executáveis: serviço leve sempre ativo e motor que roda só durante a conversão | Instalação de cerca de 1 GB para cerca de 50 MB; serviço parado com cerca de 5 MB de memória; mesma qualidade (mesma malha e valores exatos) |
+| 11/12/2026 | Conversor reescrito em C++ com OpenCASCADE sem VTK (conversor 2.0.0), em dois executáveis: serviço leve sempre ativo e motor que roda só durante a conversão | Instalação de cerca de 1 GB para cerca de 50 MB; serviço parado com cerca de 13 MB de memória no Windows; mesma qualidade (mesma malha e valores exatos) |
 | 10/12/2026 | Instalação por usuário, sem administrador; pacote gerado no GitHub Actions; instalação inicial pelo Vinícius e demais máquinas (10 a 20) pelo Abilio | Implantação simples e repetível |
 
 ## Pendentes de decisão ou liberação
