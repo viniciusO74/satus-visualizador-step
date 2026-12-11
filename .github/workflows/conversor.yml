@@ -75,6 +75,7 @@ jobs:
           }
           if ($falhas) { $falhas | ForEach-Object { Write-Host $_ }; throw 'Dependências inválidas no pacote' }
           'Dependências OK: só runtime de distribuição e DLLs do pacote ou do Windows.'
+          exit 0   # o código de saída do último dumpbin não conta
           Get-ChildItem build/instalado | Measure-Object -Property Length -Sum | ForEach-Object { "Instalado: {0} arquivos, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB) }
       - name: Testes
         working-directory: conversor
