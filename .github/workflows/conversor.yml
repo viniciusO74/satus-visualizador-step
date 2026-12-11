@@ -31,7 +31,7 @@ jobs:
           init-shell: bash
       - name: Compilar
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="$CONDA_PREFIX" -DCMAKE_INSTALL_PREFIX=build/instalado
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$CONDA_PREFIX" -DCMAKE_INSTALL_PREFIX=build/instalado
           cmake --build build
           cmake --install build
       - name: Testes
@@ -56,9 +56,25 @@ jobs:
       - name: Compilar
         working-directory: conversor
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="$env:CONDA_PREFIX/Library" -DCMAKE_INSTALL_PREFIX=build/instalado
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$env:CONDA_PREFIX/Library" -DCMAKE_INSTALL_PREFIX=build/instalado
           cmake --build build
           cmake --install build
+      - name: Verificar dependências (nenhuma DLL de depuração, todas no pacote)
+        working-directory: conversor/build/instalado
+        run: |
+          # A máquina do GitHub tem o Visual Studio; as estações não. Este passo garante que o pacote roda sem ele.
+          $sistema = Join-Path $env:WINDIR 'System32'
+          $falhas = @()
+          foreach ($arq in Get-ChildItem *.exe, *.dll) {
+            $deps = (dumpbin /nologo /dependents $arq.FullName) | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
+            foreach ($d in $deps) {
+              if ($d -match '^(msvcp\d+d|vcruntime\d+(_1)?d|ucrtbased|concrt\d+d)\.dll$') { $falhas += "$($arq.Name) usa DLL de depuração $d" }
+              elseif ($d -match '^api-ms-win-') { }
+              elseif (-not (Test-Path $d) -and -not (Test-Path (Join-Path $sistema $d))) { $falhas += "$($arq.Name) precisa de $d, que não está no pacote" }
+            }
+          }
+          if ($falhas) { $falhas | ForEach-Object { Write-Host $_ }; throw 'Dependências inválidas no pacote' }
+          'Dependências OK: só runtime de distribuição e DLLs do pacote ou do Windows.'
           Get-ChildItem build/instalado | Measure-Object -Property Length -Sum | ForEach-Object { "Instalado: {0} arquivos, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB) }
       - name: Testes
         working-directory: conversor

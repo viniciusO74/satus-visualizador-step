@@ -23,7 +23,7 @@ npm run build     # gera dist/SATUS_Visualizador_STEP.html
 cd conversor
 micromamba create -f ambiente.yml && micromamba activate satus-conversor
 # Windows: rodar no "x64 Native Tools Command Prompt for VS 2022" e usar -DCMAKE_PREFIX_PATH=%CONDA_PREFIX%\Library
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=$CONDA_PREFIX -DCMAKE_INSTALL_PREFIX=build/instalado
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=$CONDA_PREFIX -DCMAKE_INSTALL_PREFIX=build/instalado
 cmake --build build
 cmake --install build                                # executáveis + só as DLLs que eles usam, em build/instalado
 python tests/test_conversor.py build/instalado       # valores exatos, árvore, formato, serviço, memória parado
@@ -31,7 +31,7 @@ build/instalado/SATUS_Conversor_STEP --sem-bandeja --console   # serviço, para 
 build/instalado/satus_motor arquivo.step -q normal   # gera arquivo.satusmalha
 ```
 
-O `cmake --install` copia só as bibliotecas que os executáveis carregam (cerca de 60 DLLs, 48 MB) e, no Windows, o runtime do Visual C++.
+O `cmake --install` copia só as bibliotecas que os executáveis carregam e, no Windows, o runtime do Visual C++ de distribuição. **Sempre compilar em Release**: o executável Debug exige DLLs de depuração (MSVCP140D, VCRUNTIME140D, ucrtbased) que só existem em máquinas com o Visual Studio. O workflow verifica isso com `dumpbin /dependents` antes de montar o pacote.
 
 Os arquivos de teste ficam em `visualizador/test/` e são gerados por scripts (`gerar_*.py`, com OCP). **Não incluir STEP de clientes no repositório.**
 

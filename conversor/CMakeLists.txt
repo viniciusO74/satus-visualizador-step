@@ -4,13 +4,16 @@
 #
 # Dependências (conda-forge): occt (variante novtk), cpp-httplib. Ver docs/DESENVOLVIMENTO.md.
 cmake_minimum_required(VERSION 3.21)
+# Release por padrão: no Windows o CMake assume Debug, e o executável Debug exige DLLs de depuração
+# (MSVCP140D, VCRUNTIME140D, ucrtbased) que só existem em máquinas com o Visual Studio.
+if(NOT DEFINED CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "")
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Tipo de compilação" FORCE)
+endif()
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")   # runtime de distribuição (/MD), nunca o de depuração
 project(satus_conversor VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Release)
-endif()
 if(MSVC)
   add_compile_options(/utf-8 /W3 /EHsc /permissive-)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
