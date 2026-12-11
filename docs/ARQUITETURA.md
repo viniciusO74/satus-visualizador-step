@@ -4,7 +4,7 @@
  Navegador (Edge/Chrome)                           Mesma máquina (127.0.0.1:47812)
  ┌─────────────────────────────────────────┐       ┌──────────────────────────────────────┐
  │ SATUS_Visualizador_STEP.html            │ STEP  │ SATUS_Conversor_STEP.exe (C++)        │
- │  app.js   interface e visor (three.js)  │ ────▶ │  serviço HTTP + ícone, ~5 MB parado   │
+ │  app.js   interface e visor (three.js)  │ ────▶ │  serviço HTTP + ícone, ~13 MB parado   │
  │  core.js  medições (Web Worker)         │ ◀──── │        │ um processo por arquivo      │
  │  occt-import-js (WASM): leitura reserva │ malha │        ▼                              │
  └─────────────────────────────────────────┘ SATUS │  satus_motor.exe: OpenCASCADE nativo  │
@@ -65,7 +65,7 @@ STEP sintético de 41 MB, 1.000 peças em 3 níveis, precisão Normal:
 | Visualizador (arestas, materiais, cena) | 4 s | 4 s | 3 s |
 | **Total até o modelo na tela** | **87 s** | **27 s** | **23 s** |
 | Instalação | n/a | cerca de 1 GB | cerca de 50 MB |
-| Memória parado | n/a | Python + OpenCASCADE carregados | cerca de 5 MB |
+| Memória parado | n/a | Python + OpenCASCADE carregados | cerca de 13 MB (Windows) |
 
 Em máquinas com mais núcleos, a malha e a extração ficam proporcionalmente mais rápidas.
 

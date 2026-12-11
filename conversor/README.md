@@ -7,7 +7,7 @@ Programa para Windows que roda em segundo plano, com o ícone SATUS perto do rel
 - **Árvore completa:** todos os níveis de subconjuntos, com nomes e cores.
 - **Leve:**
   - cerca de 50 MB instalados;
-  - parado, o serviço usa cerca de 5 MB de memória;
+  - parado, o serviço usa cerca de 13 MB de memória;
   - a conversão roda num processo separado (`satus_motor`), que devolve toda a memória ao terminar.
 - **Seguro:** atende só o próprio computador (`127.0.0.1:47812`) e só o visualizador; nenhum arquivo sai da máquina.
 

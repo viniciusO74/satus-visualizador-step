@@ -9,7 +9,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/); versio
 ## Conversor 2.0.0 (11/12/2026)
 
 - Reescrito em C++ com OpenCASCADE 8.0.2 sem VTK: instalação de cerca de 1 GB para cerca de 50 MB.
-- Dois executáveis: `SATUS_Conversor_STEP.exe` (serviço e ícone, cerca de 5 MB de memória parado, sem OpenCASCADE) e `satus_motor.exe` (uma conversão por execução; a memória volta toda ao sistema ao terminar).
+- Dois executáveis: `SATUS_Conversor_STEP.exe` (serviço e ícone, cerca de 13 MB de memória parado (Windows), sem OpenCASCADE) e `satus_motor.exe` (uma conversão por execução; a memória volta toda ao sistema ao terminar).
 - Mesma saída da versão 1.0.0: mesma malha, árvore, cores e valores exatos (formato SATUSMSH versão 1, sem mudança no visualizador).
 - Extração de triângulos e medidas em paralelo: arquivo de teste de 41 MB em 19 s no motor (versão 1.0.0: 22 s); 23 s até o modelo na tela.
 - `satus_motor.exe` serve também para conversão manual pelo prompt de comando.

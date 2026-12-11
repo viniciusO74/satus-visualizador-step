@@ -6,7 +6,7 @@ Leia este arquivo antes de alterar o projeto. Ele resume decisões, estado atual
 
 Ferramenta interna da SATUS para abrir STEP, medir e pesar, em duas partes:
 - `visualizador/`: **HTML único** (cerca de 11 MB), abre no Edge ou Chrome sem internet. Versão **1.5.1** (11/12/2026).
-- `conversor/`: **SATUS Conversor STEP**, programa Windows em **C++** com OpenCASCADE 8.0.2 sem VTK (conda-forge), em segundo plano, serviço em `127.0.0.1:47812`. O HTML usa o conversor quando ele está ativo (abre mais rápido e com volume/área/CG exatos); sem ele, lê no navegador (WASM) como antes. Versão **2.0.0**: cerca de 50 MB instalados, cerca de 5 MB de memória parado.
+- `conversor/`: **SATUS Conversor STEP**, programa Windows em **C++** com OpenCASCADE 8.0.2 sem VTK (conda-forge), em segundo plano, serviço em `127.0.0.1:47812`. O HTML usa o conversor quando ele está ativo (abre mais rápido e com volume/área/CG exatos); sem ele, lê no navegador (WASM) como antes. Versão **2.0.0**: cerca de 50 MB instalados, cerca de 13 MB de memória parado (Windows).
 
 Responsável: Vinícius Oliveira (Diretor). Manutenção a ser passada ao Abilio (TI/SGI); instalação: Vinícius na máquina dele, Abilio nas demais (10 a 20).
 
@@ -61,13 +61,13 @@ cd conversor && cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=$CONDA_PREFIX -
 
 No ambiente do Claude (sem conda): baixar os pacotes `.conda` direto de conda.anaconda.org (occt novtk e dependências, cpp-httplib) e extrair; usar `-DCMAKE_PREFIX_PATH` para a pasta extraída. github.com e prefix.dev são bloqueados pelo proxy.
 
-Desempenho (STEP sintético 41 MB, 1.000 peças, 2 núcleos, Normal): navegador 87 s; conversor C++ 23 s até a tela (motor 19 s: leitura 4 s, transferência 6 s, malha 7 s, extração 2 s); pico de memória do motor 0,8 GB (liberada ao terminar); serviço parado cerca de 5 MB. Instalado: Linux 63 MB; Windows estimado 50 MB (61 DLLs, 48 MB).
+Desempenho (STEP sintético 41 MB, 1.000 peças, 2 núcleos, Normal): navegador 87 s; conversor C++ 23 s até a tela (motor 19 s: leitura 4 s, transferência 6 s, malha 7 s, extração 2 s); pico de memória do motor 0,8 GB (liberada ao terminar); serviço parado cerca de 13 MB no Windows (5 MB no Linux). Instalado no Windows: 51,6 MB; pacote zip 24,3 MB.
 
 ## Pendências
 
 1. **Releases no GitHub:** o envio de tags pela sessão do Claude é recusado (403 do proxy). Criar pela interface: `v1.3.1` (commit `2e363b6`), `v1.4.0` (`4404767`), `v1.5.0` (`b481562`), `v1.5.1` e `conversor-v2.0.0` (último commit da `main`). Não criar `conversor-v1.0.0` (versão Python, substituída). Os workflows anexam o HTML e o pacote zip.
 2. **Validar na máquina do usuário (Windows):** instalação do pacote, aviso de antivírus/SmartScreen, permissão de rede local no Edge, arrastar arquivo, botão Copiar, árvore e peso com o STEP real do Inventor (C126015-C051001, comparar 5.806,2 kg com o Inventor) nos dois modos.
-3. **Workflow `conversor.yml` (versão C++) ainda não verificado pelo Claude** (sem acesso à aba Actions): a compilação no Windows (MSVC + occt do conda-forge) e o `cmake --install` com as DLLs só foram testados por analogia no Linux. Conferir a primeira execução; ela compila, testa, instala o pacote num Windows, converte um arquivo e mostra a memória do serviço.
+3. **Workflow `conversor.yml` verde (11/12/2026, commit `b4e76aa`)**: compila em Release, verifica com dumpbin que não há DLL de depuração nem DLL ausente, testa, instala o pacote num Windows e converte. O `gh` funciona nesta sessão para ler execuções (`gh run list/view/watch`); baixar artifacts e criar releases não (proxy e proteção). Lição: o runner tem Visual Studio, então só a verificação de dependências pega erro de runtime.
 4. **Acesso online do cliente (aguarda liberação; não implementar sem pedido):** hospedar só a malha SATUS (não o STEP), ex.: Cloudflare R2 em link não listado, de preferência em subdomínio da SATUS; falta modo "abrir por link" sem opção de abrir arquivo. Informações necessárias: nome do bucket e endereço público.
 5. **Possíveis melhorias:** assinatura digital dos executáveis; a leitura do STEP (cerca de 10 s no teste) é a etapa mais lenta e roda em um núcleo só.
 

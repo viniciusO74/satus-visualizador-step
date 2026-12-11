@@ -71,7 +71,7 @@ Para atualizar, rode o `instalar.cmd` da versão nova: ele fecha o conversor, su
 
 - Windows 10 ou 11, 64 bits.
 - Cerca de 60 MB livres em disco, mais espaço temporário em `%LOCALAPPDATA%\SATUS\ConversorSTEP\tmp` do tamanho do STEP aberto.
-- Memória parado: cerca de 5 MB. Durante a conversão o `satus_motor.exe` usa memória proporcional ao arquivo (no teste, 0,8 GB para 41 MB) e a libera ao terminar. 8 GB atendem arquivos de até cerca de 100 MB; acima disso, 16 GB.
+- Memória parado: cerca de 13 MB (medido no Windows; 5 MB no Linux). Durante a conversão o `satus_motor.exe` usa memória proporcional ao arquivo (no teste, 0,8 GB para 41 MB) e a libera ao terminar. 8 GB atendem arquivos de até cerca de 100 MB; acima disso, 16 GB.
 - Edge ou Chrome atualizado.
 
 ## Segurança
