@@ -10,12 +10,34 @@ $exe = Join-Path $destino 'SATUS_Conversor_STEP.exe'
 $pacote = Join-Path $origem 'SATUS_Conversor_STEP'
 if (-not (Test-Path (Join-Path $pacote 'SATUS_Conversor_STEP.exe'))) { throw "Pasta SATUS_Conversor_STEP não encontrada ao lado deste script. Extraia o zip inteiro antes de instalar." }
 
+# fecha o conversor (e motores presos, ex.: janela de erro aberta) e espera os arquivos serem liberados
+function Parar-Conversor {
+  $p = Get-Process -Name 'SATUS_Conversor_STEP', 'satus_motor' -ErrorAction SilentlyContinue
+  if ($p) {
+    $p | Stop-Process -Force -ErrorAction SilentlyContinue
+    $p | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+  }
+}
+# repete a ação por até 30 s: arquivo em uso por processo que está fechando ou pelo antivírus examinando a pasta
+function Repetir([scriptblock]$acao, [string]$oque) {
+  for ($i = 1; $i -le 15; $i++) {
+    try { & $acao; return }
+    catch {
+      if ($i -eq 15) {
+        throw "Não foi possível $oque ($($_.Exception.Message)). Feche o SATUS Conversor STEP (ícone perto do relógio > Sair, ou Gerenciador de Tarefas > SATUS_Conversor_STEP e satus_motor), feche janelas de erro abertas e confira se o antivírus bloqueou a pasta $destino. Depois rode o instalador de novo."
+      }
+      Start-Sleep -Seconds 2
+      Parar-Conversor
+    }
+  }
+}
+
+try {
 Write-Host "Instalando $nome em $destino"
-Get-Process -Name 'SATUS_Conversor_STEP', 'satus_motor' -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 800
-if (Test-Path $destino) { Remove-Item $destino -Recurse -Force }
+Parar-Conversor
+if (Test-Path $destino) { Repetir { Remove-Item $destino -Recurse -Force } 'remover a versão anterior' }
 New-Item -ItemType Directory -Path $destino -Force | Out-Null
-Copy-Item (Join-Path $pacote '*') $destino -Recurse -Force
+Repetir { Copy-Item (Join-Path $pacote '*') $destino -Recurse -Force } 'copiar os arquivos do programa'
 $html = Join-Path $origem 'SATUS_Visualizador_STEP.html'
 if (Test-Path $html) { Copy-Item $html $destino -Force }
 Get-ChildItem $destino -Recurse -File | Unblock-File   # tira a marca de "baixado da internet"
@@ -31,6 +53,12 @@ Novo-Atalho (Join-Path ([Environment]::GetFolderPath('Startup')) "$nome.lnk") $e
 Novo-Atalho (Join-Path $menu "$nome.lnk") $exe $nome
 $htmlInst = Join-Path $destino 'SATUS_Visualizador_STEP.html'
 if (Test-Path $htmlInst) { Novo-Atalho (Join-Path $menu 'SATUS Visualizador STEP.lnk') $htmlInst 'SATUS Visualizador STEP' }
+
+} catch {
+  Write-Host ''
+  Write-Host "ERRO: $($_.Exception.Message)" -ForegroundColor Red
+  exit 1
+}
 
 if ($SemIniciar) { Write-Host 'Instalado. O conversor inicia no próximo login.'; exit 0 }
 Start-Process $exe
