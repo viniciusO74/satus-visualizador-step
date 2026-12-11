@@ -66,10 +66,11 @@ Desempenho (STEP sintético 41 MB, 1.000 peças, 2 núcleos, Normal): navegador 
 ## Pendências
 
 1. **Releases no GitHub:** o envio de tags pela sessão do Claude é recusado (403 do proxy). Criar pela interface: `v1.3.1` (commit `2e363b6`), `v1.4.0` (`4404767`), `v1.5.0` (`b481562`), `v1.5.1` e `conversor-v2.0.0` (último commit da `main`). Não criar `conversor-v1.0.0` (versão Python, substituída). Os workflows anexam o HTML e o pacote zip.
-2. **Validar na máquina do usuário (Windows):** instalação do pacote, aviso de antivírus/SmartScreen, permissão de rede local no Edge, arrastar arquivo, botão Copiar, árvore e peso com o STEP real do Inventor (C126015-C051001, comparar 5.806,2 kg com o Inventor) nos dois modos.
+2. **Validar na máquina do usuário (Windows):** instalação do pacote (feita em 11/12/2026, após desativar o Controle Inteligente de Aplicativos), aviso de antivírus/SmartScreen, permissão de rede local no Edge, arrastar arquivo, botão Copiar, árvore e peso com o STEP real do Inventor (C126015-C051001, comparar 5.806,2 kg com o Inventor) nos dois modos.
 3. **Workflow `conversor.yml` verde (11/12/2026, commit `b4e76aa`)**: compila em Release, verifica com dumpbin que não há DLL de depuração nem DLL ausente, testa, instala o pacote num Windows e converte. O `gh` funciona nesta sessão para ler execuções (`gh run list/view/watch`); baixar artifacts e criar releases não (proxy e proteção). Lição: o runner tem Visual Studio, então só a verificação de dependências pega erro de runtime.
 4. **Acesso online do cliente (aguarda liberação; não implementar sem pedido):** hospedar só a malha SATUS (não o STEP), ex.: Cloudflare R2 em link não listado, de preferência em subdomínio da SATUS; falta modo "abrir por link" sem opção de abrir arquivo. Informações necessárias: nome do bucket e endereço público.
-5. **Possíveis melhorias:** assinatura digital dos executáveis; a leitura do STEP (cerca de 10 s no teste) é a etapa mais lenta e roda em um núcleo só.
+5. **Assinatura digital (prioritária antes de instalar nas outras máquinas):** 11/12/2026, o Controle Inteligente de Aplicativos (Windows 11) bloqueou o conversor sem assinatura; na primeira máquina (perfil `abili`) foi desativado para o teste. Azure Artifact Signing não atende o Brasil (só EUA, Canadá, UE, Reino Unido). Falta o usuário decidir comprar certificado OV de AC; depois, assinar no workflow.
+6. **Possíveis melhorias:** a leitura do STEP (cerca de 10 s no teste) é a etapa mais lenta e roda em um núcleo só.
 
 ## Regras do usuário que valem aqui
 
