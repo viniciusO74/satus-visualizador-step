@@ -48,7 +48,7 @@ jobs:
         with:
           environment-file: conversor/ambiente.yml
           cache-environment: true
-          init-shell: pwsh
+          init-shell: powershell
       - uses: ilammy/msvc-dev-cmd@v1
       - uses: actions/setup-node@v4
         with:
