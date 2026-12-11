@@ -1,7 +1,6 @@
 # dependências e saídas geradas
 node_modules/
 visualizador/dist/
-conversor/dist/
 conversor/build/
 pacote/
 __pycache__/

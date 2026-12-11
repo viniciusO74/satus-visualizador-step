@@ -11,7 +11,7 @@ $pacote = Join-Path $origem 'SATUS_Conversor_STEP'
 if (-not (Test-Path (Join-Path $pacote 'SATUS_Conversor_STEP.exe'))) { throw "Pasta SATUS_Conversor_STEP não encontrada ao lado deste script. Extraia o zip inteiro antes de instalar." }
 
 Write-Host "Instalando $nome em $destino"
-Get-Process -Name 'SATUS_Conversor_STEP' -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process -Name 'SATUS_Conversor_STEP', 'satus_motor' -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 800
 if (Test-Path $destino) { Remove-Item $destino -Recurse -Force }
 New-Item -ItemType Directory -Path $destino -Force | Out-Null

@@ -1,7 +1,7 @@
 name: Conversor
 
-# Testa o conversor (Linux e Windows), gera o pacote de instalação para Windows e o testa:
-# instala, verifica o serviço e converte um STEP de teste pelo endereço local.
+# Compila o SATUS Conversor STEP (C++ + OpenCASCADE do conda-forge) e roda os testes no Linux e no Windows.
+# No Windows também monta o pacote de instalação e o testa: instala, verifica o serviço, converte um STEP e desinstala.
 # O pacote fica em Actions > (execução) > Artifacts. Em tag conversor-vX.Y.Z vai também para Releases.
 on:
   push:
@@ -16,62 +16,70 @@ permissions:
   contents: write
 
 jobs:
-  testes:
+  linux:
     runs-on: ubuntu-latest
     defaults:
       run:
+        shell: bash -el {0}
         working-directory: conversor
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: mamba-org/setup-micromamba@v2
         with:
-          python-version: '3.13'
-          cache: pip
-          cache-dependency-path: conversor/requirements*.txt
-      - run: pip install -r requirements.txt
-      - run: python -m unittest discover -s tests -v
+          environment-file: conversor/ambiente.yml
+          cache-environment: true
+          init-shell: bash
+      - name: Compilar
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="$CONDA_PREFIX" -DCMAKE_INSTALL_PREFIX=build/instalado
+          cmake --build build
+          cmake --install build
+      - name: Testes
+        run: python3 tests/test_conversor.py build/instalado
 
-  pacote-windows:
-    needs: testes
+  windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: mamba-org/setup-micromamba@v2
         with:
-          python-version: '3.13'
-          cache: pip
-          cache-dependency-path: conversor/requirements*.txt
+          environment-file: conversor/ambiente.yml
+          cache-environment: true
+          init-shell: pwsh
+      - uses: ilammy/msvc-dev-cmd@v1
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Dependências
+      - name: Compilar
         working-directory: conversor
-        run: pip install -r requirements-dev.txt
-      - name: Testes no Windows
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="$env:CONDA_PREFIX/Library" -DCMAKE_INSTALL_PREFIX=build/instalado
+          cmake --build build
+          cmake --install build
+          Get-ChildItem build/instalado | Measure-Object -Property Length -Sum | ForEach-Object { "Instalado: {0} arquivos, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB) }
+      - name: Testes
         working-directory: conversor
-        run: python -m unittest discover -s tests -v
+        run: python tests/test_conversor.py build/instalado
       - name: Visualizador (HTML)
         working-directory: visualizador
         run: |
           npm ci
           npm run build
-      - name: Executável (PyInstaller)
-        working-directory: conversor
-        run: pyinstaller empacotamento/satus_conversor.spec --noconfirm
       - name: Montar pacote
-        shell: pwsh
         run: |
-          $v = (Select-String -Path conversor/satus_conversor/__init__.py -Pattern "__version__ = '(.+)'").Matches[0].Groups[1].Value
+          $v = (Select-String -Path conversor/src/versao.hpp -Pattern '#define SATUS_VERSAO "(.+)"').Matches[0].Groups[1].Value
           $nome = "SATUS_Conversor_STEP_v$v"
-          New-Item -ItemType Directory -Path "pacote/$nome" | Out-Null
-          Copy-Item -Recurse conversor/dist/SATUS_Conversor_STEP "pacote/$nome/"
+          New-Item -ItemType Directory -Path "pacote/$nome/SATUS_Conversor_STEP" -Force | Out-Null
+          Copy-Item conversor/build/instalado/* "pacote/$nome/SATUS_Conversor_STEP/"
           Copy-Item conversor/empacotamento/instalador/* "pacote/$nome/"
           Copy-Item visualizador/dist/SATUS_Visualizador_STEP.html "pacote/$nome/"
           Compress-Archive -Path "pacote/$nome" -DestinationPath "pacote/$nome.zip" -CompressionLevel Optimal
           "NOME=$nome" | Out-File -Append $env:GITHUB_ENV
-          Get-Item "pacote/$nome.zip" | Select-Object Name, Length
+          Get-Item "pacote/$nome.zip" | ForEach-Object { "Pacote: {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB) }
       - name: Testar instalação, serviço e conversão
-        shell: pwsh
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File "pacote/$env:NOME/instalar.ps1"
           if ($LASTEXITCODE -ne 0) { throw 'instalar.ps1 falhou' }
@@ -79,10 +87,12 @@ jobs:
           "Estado: $($e | ConvertTo-Json -Compress)"
           $h = @{ Origin = 'null'; 'X-Nome-Arquivo' = 'teste_montagem.step' }
           $r = Invoke-WebRequest -Method Post -Uri 'http://127.0.0.1:47812/converter?qualidade=normal' -InFile visualizador/test/teste_montagem.step -Headers $h -ContentType 'application/octet-stream'
-          $b = $r.Content
-          $ass = [System.Text.Encoding]::ASCII.GetString($b, 0, 8)
+          $ass = [System.Text.Encoding]::ASCII.GetString($r.Content, 0, 8)
           if ($ass -ne 'SATUSMSH') { throw "Resposta inesperada: $ass" }
-          "Conversão OK: $($b.Length) bytes em $($r.Headers['X-Tempo-Conversao']) s"
+          "Conversão OK: $($r.Content.Length) bytes em $($r.Headers['X-Tempo-Conversao']) s"
+          $p = Get-Process SATUS_Conversor_STEP
+          "Memória do serviço parado: {0:N1} MB" -f ($p.WorkingSet64 / 1MB)
+          Get-Content "$env:LOCALAPPDATA\SATUS\ConversorSTEP\conversor.log"
           powershell -NoProfile -ExecutionPolicy Bypass -File "pacote/$env:NOME/desinstalar.ps1"
       - uses: actions/upload-artifact@v4
         with:

@@ -6,7 +6,7 @@ Uso:
 - Hoje: resposta do conversor local ao visualizador.
 - Previsto: arquivo hospedado para o Atlas e para a visualização pelo cliente (sem o STEP).
 
-Gravação: `conversor/satus_conversor/formato.py` (`gravar`). Leitura: `visualizador/src/core.js` (`lerMalhaSatus`) e `formato.py` (`ler`).
+Gravação: `conversor/src/conversao.cpp`. Leitura: `visualizador/src/core.js` (`lerMalhaSatus`) e `conversor/tests/test_conversor.py` (`ler_malha`).
 
 ## Estrutura
 
@@ -22,7 +22,7 @@ Gravação: `conversor/satus_conversor/formato.py` (`gravar`). Leitura: `visuali
 
 ```json
 {
-  "formato": "satus-malha", "versao": 1, "gerador": "SATUS Conversor STEP 1.0.0",
+  "formato": "satus-malha", "versao": 1, "gerador": "SATUS Conversor STEP 2.0.0",
   "unidade": "mm", "qualidade": "normal",
   "raiz": { "name": "", "meshes": [], "children": [ { "name": "CONJ_A", "meshes": [0, 1], "children": [] } ] },
   "malhas": [
@@ -33,7 +33,7 @@ Gravação: `conversor/satus_conversor/formato.py` (`gravar`). Leitura: `visuali
       "exato": { "volume": 1000000.0, "area": 60000.0, "cg": [50, 50, 50], "solido": true }
     }
   ],
-  "tempos": { "leitura": 2.8, "transferencia": 5.6, "malha": 6.7, "extracao": 6.3, "montagem": 0.1, "total": 21.6 }
+  "tempos": { "leitura": 3.6, "transferencia": 6.3, "malha": 7.3, "extracao": 2.0, "montagem": 0.0, "gravacao": 0.0, "total": 19.3 }
 }
 ```
 

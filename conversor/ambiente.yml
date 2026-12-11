@@ -1,0 +1,9 @@
+# Dependências de compilação (conda-forge), com versões fixas. Uso: micromamba create -f ambiente.yml
+name: satus-conversor
+channels:
+  - conda-forge
+dependencies:
+  - occt=8.0.2=novtk*      # OpenCASCADE sem VTK
+  - cpp-httplib=0.69.0     # servidor HTTP (só cabeçalho)
+  - cmake>=3.21
+  - ninja

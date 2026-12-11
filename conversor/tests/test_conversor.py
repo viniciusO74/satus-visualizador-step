@@ -1,18 +1,45 @@
-"""Testes do conversor: valores exatos, árvore, formato e serviço local.
-Uso (na pasta conversor/): python -m unittest discover -s tests -v
+"""Testes do conversor C++ (motor e serviço), só com a biblioteca padrão do Python.
+
+Uso: python tests/test_conversor.py PASTA_DOS_EXECUTAVEIS
+(a pasta com satus_motor e SATUS_Conversor_STEP, ex.: build/instalado)
 """
+import array
 import json
-import threading
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from satus_conversor.conversao import converter
-from satus_conversor.formato import gravar, ler
-from satus_conversor.servico import criar_servidor
-
 AMOSTRAS = Path(__file__).resolve().parents[2] / 'visualizador' / 'test'
+BIN = Path(os.environ.get('SATUS_BIN', 'build/instalado')).resolve()
+EXE = '.exe' if os.name == 'nt' else ''
+MOTOR = BIN / f'satus_motor{EXE}'
+SERVICO = BIN / f'SATUS_Conversor_STEP{EXE}'
+SEM_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def ler_malha(dados: bytes) -> dict:
+    """Leitor do formato SATUSMSH v1 (docs/FORMATO_MALHA.md)."""
+    assert dados[:8] == b'SATUSMSH', dados[:8]
+    versao, n = struct.unpack('<II', dados[8:16])
+    assert versao == 1 and n % 4 == 0
+    cab = json.loads(dados[16:16 + n].decode('utf-8'))
+    base = 16 + n
+    for m in cab['malhas']:
+        for k, t in (('pos', 'f'), ('idx', 'I'), ('fIni', 'I'), ('fFim', 'I'), ('fArea', 'd')):
+            if k in m:
+                ini, tam = m[k]
+                a = array.array(t)
+                a.frombytes(dados[base + ini:base + ini + tam])
+                m[k] = a
+    return cab
 
 
 def desenho(no):
@@ -24,10 +51,19 @@ def desenho(no):
     return s
 
 
-class TestConversao(unittest.TestCase):
+def converter(nome, qualidade='normal'):
+    with tempfile.TemporaryDirectory() as d:
+        saida = Path(d) / 'saida.satusmalha'
+        r = subprocess.run([str(MOTOR), str(AMOSTRAS / nome), str(saida), '-q', qualidade], capture_output=True, text=True, encoding='utf-8')
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout.strip().splitlines()[-1].startswith('OK '), r.stdout
+        return ler_malha(saida.read_bytes())
+
+
+class TestMotor(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.montagem = converter(str(AMOSTRAS / 'teste_montagem.step'), 'normal')
+        cls.montagem = converter('teste_montagem.step')
 
     def test_valores_exatos(self):
         exato = json.loads((AMOSTRAS / 'exato.json').read_text())
@@ -41,55 +77,67 @@ class TestConversao(unittest.TestCase):
                 for a, b in zip(x['cg'], e['cg']):
                     self.assertAlmostEqual(a, b, delta=1e-6)
             vistos.add(m['nome'])
-            self.assertAlmostEqual(sum(x['fArea']), x['area'], delta=x['area'] * 1e-9)
+            self.assertAlmostEqual(sum(m['fArea']), x['area'], delta=x['area'] * 1e-9)
 
     def test_arvore_e_instancias(self):
         self.assertEqual(desenho(self.montagem['raiz']),
                          '?(MONTAGEM_TESTE(CHAPA_FUROS[0] DUTO_D2500[1] BLOCO[2] BLOCO[3] SUBCONJUNTO_A(ESFERA_R200[4] CONE[5])))')
-        r = converter(str(AMOSTRAS / 'teste_hierarquia.step'), 'rapida')
+        r = converter('teste_hierarquia.step', 'rapida')
         self.assertEqual(desenho(r['raiz']),
                          '?(MONTAGEM_N(PECA_RAIZ[0] CONJ_A(PECA_A1[1] CONJ_B(PECA_B1[2] PECA_B2[3] PECA_B2[4] CONJ_C(PECA_C1[5]))) '
                          'CONJ_B(PECA_B1[6] PECA_B2[7] PECA_B2[8] CONJ_C(PECA_C1[9]))))')
-        self.assertEqual(r['pecas_unicas'], 5)
 
-    def test_cores_e_faces(self):
+    def test_malha_cores_e_faces(self):
         chapa = self.montagem['malhas'][0]
         self.assertEqual([round(c, 3) for c in chapa['cor']], [0.6, 0.6, 0.65])
-        self.assertEqual(len(chapa['faces']), 10)
+        self.assertEqual(len(chapa['fIni']), 10)
         n_tri = len(chapa['idx']) // 3
-        self.assertEqual(chapa['faces'][-1][1], n_tri - 1)
+        self.assertEqual(chapa['fFim'][-1], n_tri - 1)
+        self.assertLess(max(chapa['idx']), len(chapa['pos']) // 3)
+        # mesma malha do conversor anterior e da biblioteca do navegador (deflexão pela diagonal do modelo)
+        self.assertEqual(sum(len(m['idx']) // 3 for m in self.montagem['malhas']), 12460)
+        # posição da 2a instância do BLOCO: CG transladado 500 mm em Y
+        self.assertAlmostEqual(self.montagem['malhas'][3]['exato']['cg'][1], 600.0, delta=1e-6)
 
-    def test_formato_ida_e_volta(self):
-        dados = gravar(self.montagem, 'teste')
-        cab = ler(dados)
-        self.assertEqual(cab['formato'], 'satus-malha')
-        self.assertEqual(len(cab['malhas']), 6)
-        m0, o0 = cab['malhas'][0], self.montagem['malhas'][0]
-        self.assertEqual(len(m0['pos']), len(o0['pos']))
-        self.assertTrue((m0['idx'] == o0['idx']).all())
+    def test_arquivo_invalido(self):
+        with tempfile.TemporaryDirectory() as d:
+            ruim = Path(d) / 'ruim.step'
+            ruim.write_text('isto nao e um step')
+            r = subprocess.run([str(MOTOR), str(ruim), str(Path(d) / 's.satusmalha')], capture_output=True, text=True, encoding='utf-8')
+            self.assertEqual(r.returncode, 2)
+            self.assertTrue(r.stdout.strip().splitlines()[-1].startswith('ERRO 1 '), r.stdout)
 
 
 class TestServico(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.srv = criar_servidor(0)   # porta livre qualquer
-        cls.url = f'http://127.0.0.1:{cls.srv.server_address[1]}'
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            cls.porta = s.getsockname()[1]
+        cls.proc = subprocess.Popen([str(SERVICO), '--porta', str(cls.porta), '--sem-bandeja'],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cls.url = f'http://127.0.0.1:{cls.porta}'
+        for _ in range(50):
+            try:
+                SEM_PROXY.open(cls.url + '/estado', timeout=1)
+                break
+            except OSError:
+                time.sleep(0.1)
 
     @classmethod
     def tearDownClass(cls):
-        cls.srv.shutdown()
-        cls.srv.server_close()
+        cls.proc.terminate()
+        cls.proc.wait(10)
 
-    def pedir(self, caminho, dados=None, origem=None):
+    def pedir(self, caminho, dados=None, origem='null'):
         h = {'Origin': origem} if origem else {}
-        req = urllib.request.Request(self.url + caminho, data=dados, headers=h, method='POST' if dados else 'GET')
-        abridor = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        return abridor.open(req, timeout=60)
+        req = urllib.request.Request(self.url + caminho, data=dados, headers=h, method='POST' if dados is not None else 'GET')
+        return SEM_PROXY.open(req, timeout=120)
 
     def test_estado(self):
-        j = json.loads(self.pedir('/estado', origem='null').read())
+        j = json.loads(self.pedir('/estado').read())
         self.assertEqual(j['formato'], 1)
+        self.assertEqual(j['nome'], 'SATUS Conversor STEP')
 
     def test_origem_recusada(self):
         with self.assertRaises(urllib.error.HTTPError) as c:
@@ -97,17 +145,41 @@ class TestServico(unittest.TestCase):
         self.assertEqual(c.exception.code, 403)
 
     def test_converter(self):
-        dados = (AMOSTRAS / 'teste_hierarquia.step').read_bytes()
-        r = self.pedir('/converter?qualidade=rapida', dados, origem='null')
+        r = self.pedir('/converter?qualidade=rapida', (AMOSTRAS / 'teste_hierarquia.step').read_bytes())
         self.assertEqual(r.headers['Access-Control-Allow-Origin'], 'null')
-        cab = ler(r.read())
-        self.assertEqual(len(cab['malhas']), 10)
+        self.assertEqual(len(ler_malha(r.read())['malhas']), 10)
 
     def test_arquivo_invalido(self):
         with self.assertRaises(urllib.error.HTTPError) as c:
-            self.pedir('/converter', b'isto nao e um step', origem='null')
+            self.pedir('/converter', b'isto nao e um step')
         self.assertEqual(c.exception.code, 422)
+
+    def test_memoria_parado(self):
+        """O serviço não carrega o OpenCASCADE: parado, deve ficar abaixo de 30 MB."""
+        if os.name == 'nt':
+            import ctypes
+            from ctypes import wintypes
+
+            class Contadores(ctypes.Structure):
+                _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD)] + [
+                    (n, ctypes.c_size_t) for n in ('PeakWorkingSetSize', 'WorkingSetSize', 'QuotaPeakPagedPoolUsage',
+                                                   'QuotaPagedPoolUsage', 'QuotaPeakNonPagedPoolUsage',
+                                                   'QuotaNonPagedPoolUsage', 'PagefileUsage', 'PeakPagefileUsage')]
+            k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            k32.OpenProcess.restype = wintypes.HANDLE
+            h = k32.OpenProcess(0x1000 | 0x0010, False, self.proc.pid)
+            c = Contadores()
+            c.cb = ctypes.sizeof(c)
+            ctypes.WinDLL('psapi').GetProcessMemoryInfo(h, ctypes.byref(c), c.cb)
+            k32.CloseHandle(h)
+            kb = c.WorkingSetSize // 1024
+        else:
+            kb = int([l for l in open(f'/proc/{self.proc.pid}/status') if l.startswith('VmRSS')][0].split()[1])
+        self.assertLess(kb, 30_000, f'{kb} kB')
 
 
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) > 1 and not sys.argv[1].startswith('-'):
+        BIN = Path(sys.argv.pop(1)).resolve()
+        MOTOR, SERVICO = BIN / f'satus_motor{EXE}', BIN / f'SATUS_Conversor_STEP{EXE}'
+    unittest.main(verbosity=2)

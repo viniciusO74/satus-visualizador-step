@@ -1,32 +1,38 @@
 # SATUS Conversor STEP
 
-Programa para Windows que roda em segundo plano, com o ícone SATUS perto do relógio. Converte STEP em malha para o [visualizador](../visualizador/), usando OpenCASCADE nativo em vários núcleos.
+Programa para Windows que roda em segundo plano, com o ícone SATUS perto do relógio. Converte STEP em malha para o [visualizador](../visualizador/), com OpenCASCADE nativo em vários núcleos. Escrito em C++.
 
-- **Rapidez:** no teste com 41 MB e 1.000 peças, 27 s contra 83 s só no navegador.
+- **Rapidez:** no teste com 41 MB e 1.000 peças, abriu em 23 s, contra 87 s só no navegador.
 - **Medidas exatas:** volume, área, área de cada face e centro de gravidade vêm do kernel CAD.
 - **Árvore completa:** todos os níveis de subconjuntos, com nomes e cores.
-- **Segurança:** atende só o próprio computador (`127.0.0.1:47812`) e só o visualizador; nenhum arquivo sai da máquina.
+- **Leve:**
+  - cerca de 50 MB instalados;
+  - parado, o serviço usa cerca de 5 MB de memória;
+  - a conversão roda num processo separado (`satus_motor`), que devolve toda a memória ao terminar.
+- **Seguro:** atende só o próprio computador (`127.0.0.1:47812`) e só o visualizador; nenhum arquivo sai da máquina.
 
-Instalação: [docs/INSTALACAO.md](../docs/INSTALACAO.md). Funcionamento: [docs/ARQUITETURA.md](../docs/ARQUITETURA.md). Formato de saída: [docs/FORMATO_MALHA.md](../docs/FORMATO_MALHA.md).
+Instalação: [docs/INSTALACAO.md](../docs/INSTALACAO.md). Funcionamento: [docs/ARQUITETURA.md](../docs/ARQUITETURA.md). Formato de saída: [docs/FORMATO_MALHA.md](../docs/FORMATO_MALHA.md). Compilação: [docs/DESENVOLVIMENTO.md](../docs/DESENVOLVIMENTO.md).
 
-## Linha de comando
+## Executáveis
 
-```
-SATUS_Conversor_STEP.exe                         serviço com ícone na bandeja (padrão)
-SATUS_Conversor_STEP.exe servir [--porta N]      só o serviço
-SATUS_Conversor_STEP.exe converter ARQ.step [-o SAIDA.satusmalha] [-q rapida|normal|alta]
-SATUS_Conversor_STEP.exe versao
-```
-
-Em desenvolvimento, troque `SATUS_Conversor_STEP.exe` por `python iniciar.py`.
+| Arquivo | Função |
+|---|---|
+| `SATUS_Conversor_STEP.exe` | Serviço com ícone na bandeja: `[--porta N] [--sem-bandeja] [--console]`. Não carrega o OpenCASCADE. |
+| `satus_motor.exe` | Conversão de um arquivo: `satus_motor ENTRADA.step [SAIDA.satusmalha] [-q rapida\|normal\|alta]`. Também serve para uso direto no prompt de comando. |
 
 ## Estrutura
 
 ```
-satus_conversor/   conversao.py, formato.py, servico.py, bandeja.py, __main__.py, satus.ico
-tests/             testes (python -m unittest discover -s tests -v)
-empacotamento/     PyInstaller (.spec, versão do executável) e instalador (instalar/desinstalar .cmd/.ps1, LEIA-ME)
-iniciar.py         ponto de entrada
+src/conversao.cpp   leitura XCAF, malha paralela, medidas exatas (BRepGProp), gravação do formato SATUSMSH
+src/motor.cpp       satus_motor: linha de comando, progresso na saída padrão
+src/servico.cpp     SATUS_Conversor_STEP: HTTP local (cpp-httplib), origem permitida, fila de uma conversão
+src/processo.cpp    execução do motor como processo filho (Windows e Linux)
+src/bandeja.cpp     ícone na área de notificação (Windows)
+src/registro.cpp    registro em %LOCALAPPDATA%\SATUS\ConversorSTEP\conversor.log
+recursos/           ícone SATUS e informações de versão dos executáveis
+tests/              testes (Python, só biblioteca padrão)
+empacotamento/      instalador por usuário (instalar/desinstalar .cmd/.ps1, LEIA-ME)
+ambiente.yml        dependências de compilação (conda-forge), com versões fixas
 ```
 
-Componentes de terceiros: Open CASCADE Technology (LGPL 2.1) via cadquery-ocp (Apache 2.0), VTK (BSD), NumPy (BSD), pystray (LGPL 3), Pillow (MIT-CMU).
+Componentes de terceiros: Open CASCADE Technology 8.0 (LGPL 2.1 com exceção), cpp-httplib (MIT), FreeImage e FreeType (bibliotecas usadas pelo OpenCASCADE, distribuídas pelo conda-forge).

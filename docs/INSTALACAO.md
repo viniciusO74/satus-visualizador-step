@@ -16,7 +16,7 @@ O pacote contém:
 
 ```
 SATUS_Conversor_STEP_vX.Y.Z/
-  SATUS_Conversor_STEP/          programa (executável e bibliotecas OpenCASCADE)
+  SATUS_Conversor_STEP/          programa: SATUS_Conversor_STEP.exe (serviço), satus_motor.exe (conversão) e DLLs do OpenCASCADE
   SATUS_Visualizador_STEP.html   visualizador da mesma versão
   instalar.cmd / instalar.ps1
   desinstalar.cmd / desinstalar.ps1
@@ -60,21 +60,22 @@ Para atualizar, rode o `instalar.cmd` da versão nova: ele fecha o conversor, su
 
 | Sintoma | Causa provável | Solução |
 |---|---|---|
-| Antivírus ou SmartScreen bloqueia `SATUS_Conversor_STEP.exe` | Executável sem assinatura digital | Liberar a pasta `%LOCALAPPDATA%\Programs\SATUS\ConversorSTEP` no antivírus. Solução definitiva: assinar o executável (certificado de assinatura de código). |
+| Antivírus ou SmartScreen bloqueia `SATUS_Conversor_STEP.exe` ou `satus_motor.exe` | Executáveis sem assinatura digital | Liberar a pasta `%LOCALAPPDATA%\Programs\SATUS\ConversorSTEP` no antivírus. Solução definitiva: assinar o executável (certificado de assinatura de código). |
 | Edge ou Chrome pede permissão para "acessar dispositivos da rede local" | Proteção do navegador para páginas que falam com `127.0.0.1` | Clicar em **Permitir**. Para todas as máquinas: política `LocalNetworkAccessAllowedForUrls` com `file://*` (Edge e Chrome, por GPO ou Intune). |
 | Visualizador mostra "Conversor local não encontrado" | Conversor fechado ou não iniciado | Menu Iniciar > SATUS > SATUS Conversor STEP. Se não abrir, ver o log. |
 | Log: "Porta 47812 ocupada" | Outra cópia aberta ou outro programa na porta | Fechar pelo ícone (Sair) e abrir de novo; ver `netstat -ano \| findstr 47812`. |
 | Arquivo abre, mas "leitura no navegador" | Conversor ocupado com outro arquivo, ou erro na conversão | Ver o aviso na tela e o log. O visualizador volta sozinho para a leitura no navegador. |
+| Conversão manual, para diagnóstico | | No prompt: `"%LOCALAPPDATA%\Programs\SATUS\ConversorSTEP\satus_motor.exe" arquivo.step` (mostra as etapas e os tempos). |
 
 ## Requisitos
 
 - Windows 10 ou 11, 64 bits.
-- Cerca de 1 GB livre em disco, pois o OpenCASCADE traz bibliotecas grandes.
-- Memória: 8 GB atendem arquivos de até cerca de 100 MB; acima disso, 16 GB.
+- Cerca de 60 MB livres em disco, mais espaço temporário em `%LOCALAPPDATA%\SATUS\ConversorSTEP\tmp` do tamanho do STEP aberto.
+- Memória parado: cerca de 5 MB. Durante a conversão o `satus_motor.exe` usa memória proporcional ao arquivo (no teste, 0,8 GB para 41 MB) e a libera ao terminar. 8 GB atendem arquivos de até cerca de 100 MB; acima disso, 16 GB.
 - Edge ou Chrome atualizado.
 
 ## Segurança
 
 - O serviço escuta só em `127.0.0.1:47812`: outras máquinas da rede não o alcançam.
 - Ele aceita pedidos só do visualizador aberto do disco (origem `null`) e de páginas locais. Outras origens são recusadas (código 403). Para liberar o Atlas no futuro, use a variável de ambiente `SATUS_ORIGENS=https://atlas.satusequipamentos.com.br`.
-- O STEP recebido fica em um arquivo temporário apagado logo após a leitura. Nada é enviado à internet.
+- O STEP recebido e a malha gerada ficam em arquivos temporários em `%LOCALAPPDATA%\SATUS\ConversorSTEP\tmp`, apagados ao fim de cada conversão (e na inicialização, se sobrar algum). Nada é enviado à internet.

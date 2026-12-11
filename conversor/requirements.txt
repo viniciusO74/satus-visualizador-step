@@ -1,5 +1,0 @@
-# Versões fixas: o pacote de instalação é gerado sempre com estas.
-cadquery-ocp==8.0.1.1.0
-numpy==2.5.5
-pystray==0.19.5
-pillow==13.0.0

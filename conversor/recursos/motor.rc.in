@@ -1,0 +1,32 @@
+// Recursos do Windows: ícone SATUS e informações de versão (satus_motor.exe)
+#pragma code_page(65001)
+#include <winver.h>
+#include "@SATUS_SRC@/versao.hpp"
+
+1 ICON "@SATUS_ICONE@"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION SATUS_VERSAO_RC
+ PRODUCTVERSION SATUS_VERSAO_RC
+ FILEFLAGSMASK 0x3fL
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041604b0"
+    BEGIN
+      VALUE "CompanyName", "SATUS"
+      VALUE "FileDescription", "SATUS Conversor STEP - motor de conversão"
+      VALUE "FileVersion", SATUS_VERSAO
+      VALUE "ProductName", "SATUS Conversor STEP"
+      VALUE "ProductVersion", SATUS_VERSAO
+      VALUE "OriginalFilename", "satus_motor.exe"
+      VALUE "LegalCopyright", "SATUS. Uso interno."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x416, 1200
+  END
+END

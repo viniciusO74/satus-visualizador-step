@@ -1,12 +1,12 @@
 # SATUS Visualizador STEP: contexto para o Claude
 
-Leia este arquivo antes de alterar o projeto. Ele resume decisões, estado atual e pendências até 10/12/2026 (visualizador v1.5.0, conversor 1.0.0). Documentação completa em `docs/`.
+Leia este arquivo antes de alterar o projeto. Ele resume decisões, estado atual e pendências até 11/12/2026 (visualizador v1.5.1, conversor 2.0.0). Documentação completa em `docs/`.
 
 ## O que é
 
 Ferramenta interna da SATUS para abrir STEP, medir e pesar, em duas partes:
-- `visualizador/`: **HTML único** (cerca de 11 MB), abre no Edge ou Chrome sem internet. Versão **1.5.0** (10/12/2026).
-- `conversor/`: **SATUS Conversor STEP**, programa Windows (Python + OpenCASCADE nativo via cadquery-ocp) em segundo plano, serviço em `127.0.0.1:47812`. O HTML usa o conversor quando ele está ativo (abre mais rápido e com volume/área/CG exatos); sem ele, lê no navegador (WASM) como antes. Versão **1.0.0**.
+- `visualizador/`: **HTML único** (cerca de 11 MB), abre no Edge ou Chrome sem internet. Versão **1.5.1** (11/12/2026).
+- `conversor/`: **SATUS Conversor STEP**, programa Windows em **C++** com OpenCASCADE 8.0.2 sem VTK (conda-forge), em segundo plano, serviço em `127.0.0.1:47812`. O HTML usa o conversor quando ele está ativo (abre mais rápido e com volume/área/CG exatos); sem ele, lê no navegador (WASM) como antes. Versão **2.0.0**: cerca de 50 MB instalados, cerca de 5 MB de memória parado.
 
 Responsável: Vinícius Oliveira (Diretor). Manutenção a ser passada ao Abilio (TI/SGI); instalação: Vinícius na máquina dele, Abilio nas demais (10 a 20).
 
@@ -21,6 +21,7 @@ Responsável: Vinícius Oliveira (Diretor). Manutenção a ser passada ao Abilio
 - Interface: barras laterais recolhíveis por **seta nas bordas** (sem botões no cabeçalho); pesquisa na estrutura; botão Recolher/Expandir tudo; ações Mostrar tudo, Ocultar seleção e Isolar seleção como botões com ícone.
 - Código em GitHub privado com build automático (GitHub Actions).
 - 10/12/2026: **conversor local instalado** aceito; o HTML continua como visualizador, para integrar com o Atlas e permitir visualização pelo cliente (só ver e medir, sem abrir arquivos). Colab/Kaggle descartados para o dia a dia.
+- 11/12/2026: conversor **reescrito em C++** para enxugar a instalação (de cerca de 1 GB para cerca de 50 MB) mantendo a qualidade e com pouca memória em segundo plano. Versão Python (1.0.0) removida do repositório (fica no histórico do git).
 - Acesso online do cliente: **não implementar sem liberação** (ver Pendências).
 
 ## Arquitetura
@@ -30,8 +31,11 @@ Detalhes em `docs/ARQUITETURA.md`; formato da malha em `docs/FORMATO_MALHA.md`.
 - `visualizador/src/core.js`: núcleo, roda em Web Worker. Leitura pelo occt-import-js (WASM) ou pela malha SATUS do conversor (`processarMalhaSatus`); caminho comum `processarResultado` (materiais `lerMateriais`, estrutura `lerProdutos`/`lerEstrutura`, árvore `reconstruirArvore`, arestas e áreas `processarMalha`); `aplicarExato` troca volume/área/CG pelos exatos do conversor.
 - `visualizador/src/app.js`: interface e visor 3D (three.js, three-mesh-bvh com `indirect: true`, pois a ordem dos triângulos define a face). Modos Corpo, Distância, Aresta, Área e Ângulo. Conversor: `verificarConversor`, `converterLocal` (recua para o WASM se falhar, exceto arquivo inválido, 422).
 - `visualizador/src/template.html`: página e estilos (tokens do Manual de Marca). `build.mjs` gera `dist/SATUS_Visualizador_STEP.html`.
-- `conversor/satus_conversor/`: `conversao.py` (STEPCAFControl, árvore completa, malha de peças únicas numa chamada paralela com deflexão relativa à diagonal do modelo, BRepGProp), `formato.py` (SATUSMSH v1), `servico.py` (HTTP local, CORS só origem `null` e locais + `SATUS_ORIGENS`), `bandeja.py` (pystray), `__main__.py` (CLI; log em `%LOCALAPPDATA%\SATUS\ConversorSTEP`).
-- `conversor/empacotamento/`: PyInstaller (onedir) e instalador por usuário (`instalar.ps1`/`.cmd`, sem admin; atalhos e início com o Windows). Pacote gerado e testado em Windows pelo workflow `conversor.yml`.
+- `conversor/src/` (C++17): dois executáveis.
+  - `SATUS_Conversor_STEP` (`servico.cpp`, `processo.cpp`, `bandeja.cpp`, `registro.cpp`): HTTP local (cpp-httplib), CORS só origem `null`, locais e `SATUS_ORIGENS`; uma conversão por vez; ícone na bandeja; log em `%LOCALAPPDATA%\SATUS\ConversorSTEP`. Não carrega o OpenCASCADE.
+  - `satus_motor` (`motor.cpp`, `conversao.cpp`): um processo por arquivo. STEPCAFControl, árvore completa, malha de peças únicas numa chamada paralela (deflexão relativa à diagonal do modelo), extração e BRepGProp em paralelo, grava SATUSMSH v1 direto no arquivo. Progresso na saída padrão: `P fr texto`, `OK ...`, `ERRO 1|0 msg` (1 = arquivo inválido, código 2).
+  - Versão em `src/versao.hpp` (e `project VERSION` no CMakeLists). Dependências fixas em `conversor/ambiente.yml` (`occt=8.0.2=novtk*`, `cpp-httplib=0.69.0`). Manter a variante `novtk`.
+- `conversor/empacotamento/instalador/`: instalador por usuário (`instalar.ps1`/`.cmd`, sem admin; atalhos e início com o Windows). Pacote gerado e testado em Windows pelo workflow `conversor.yml` (micromamba + MSVC + CMake).
 
 ## Leitura de materiais (validada com STEP do Inventor 2024, AP203)
 
@@ -48,22 +52,24 @@ Detalhes em `docs/ARQUITETURA.md`; formato da malha em `docs/FORMATO_MALHA.md`.
 
 ## Gerar e testar
 
-Node.js 22 e Python 3.13. Detalhes em `docs/DESENVOLVIMENTO.md`.
+Node.js 22; para o conversor, compilador C++17, CMake e o ambiente conda de `conversor/ambiente.yml`. Detalhes em `docs/DESENVOLVIMENTO.md`.
 
 ```
 cd visualizador && npm ci && npm test && npm run build
-cd conversor && pip install -r requirements-dev.txt && python -m unittest discover -s tests -v
+cd conversor && cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=$CONDA_PREFIX -DCMAKE_INSTALL_PREFIX=build/instalado && cmake --build build && cmake --install build && python3 tests/test_conversor.py build/instalado
 ```
 
-Desempenho (STEP sintético 41 MB, 1.000 peças, 2 núcleos, Normal): navegador 83 s; conversor 27 s (leitura 3 s, transferência 6 s, malha 7 s, extração em Python 6 s, visualizador 4 s).
+No ambiente do Claude (sem conda): baixar os pacotes `.conda` direto de conda.anaconda.org (occt novtk e dependências, cpp-httplib) e extrair; usar `-DCMAKE_PREFIX_PATH` para a pasta extraída. github.com e prefix.dev são bloqueados pelo proxy.
+
+Desempenho (STEP sintético 41 MB, 1.000 peças, 2 núcleos, Normal): navegador 87 s; conversor C++ 23 s até a tela (motor 19 s: leitura 4 s, transferência 6 s, malha 7 s, extração 2 s); pico de memória do motor 0,8 GB (liberada ao terminar); serviço parado cerca de 5 MB. Instalado: Linux 63 MB; Windows estimado 50 MB (61 DLLs, 48 MB).
 
 ## Pendências
 
-1. **Releases no GitHub:** o envio de tags pela sessão do Claude é recusado (403 do proxy). Criar pela interface: `v1.3.1` (commit `2e363b6`), `v1.4.0` (`4404767`), `v1.5.0` e `conversor-v1.0.0` (último commit da `main`). Os workflows anexam o HTML e o pacote zip.
+1. **Releases no GitHub:** o envio de tags pela sessão do Claude é recusado (403 do proxy). Criar pela interface: `v1.3.1` (commit `2e363b6`), `v1.4.0` (`4404767`), `v1.5.0` (`b481562`), `v1.5.1` e `conversor-v2.0.0` (último commit da `main`). Não criar `conversor-v1.0.0` (versão Python, substituída). Os workflows anexam o HTML e o pacote zip.
 2. **Validar na máquina do usuário (Windows):** instalação do pacote, aviso de antivírus/SmartScreen, permissão de rede local no Edge, arrastar arquivo, botão Copiar, árvore e peso com o STEP real do Inventor (C126015-C051001, comparar 5.806,2 kg com o Inventor) nos dois modos.
-3. **Workflow `conversor.yml` ainda não verificado pelo Claude** (sem acesso à aba Actions): conferir a primeira execução; ela instala o pacote num Windows e testa uma conversão.
+3. **Workflow `conversor.yml` (versão C++) ainda não verificado pelo Claude** (sem acesso à aba Actions): a compilação no Windows (MSVC + occt do conda-forge) e o `cmake --install` com as DLLs só foram testados por analogia no Linux. Conferir a primeira execução; ela compila, testa, instala o pacote num Windows, converte um arquivo e mostra a memória do serviço.
 4. **Acesso online do cliente (aguarda liberação; não implementar sem pedido):** hospedar só a malha SATUS (não o STEP), ex.: Cloudflare R2 em link não listado, de preferência em subdomínio da SATUS; falta modo "abrir por link" sem opção de abrir arquivo. Informações necessárias: nome do bucket e endereço público.
-5. **Possíveis melhorias:** extração de triângulos em código nativo (6 s no teste); assinatura digital do executável; pacote menor (o cadquery-ocp exige as bibliotecas VTK, cerca de 300 MB descompactados).
+5. **Possíveis melhorias:** assinatura digital dos executáveis; a leitura do STEP (cerca de 10 s no teste) é a etapa mais lenta e roda em um núcleo só.
 
 ## Regras do usuário que valem aqui
 

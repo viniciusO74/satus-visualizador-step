@@ -3,7 +3,8 @@
 ## Requisitos
 
 - Node.js 22, para o visualizador.
-- Python 3.13, para o conversor. No Windows, para gerar o executável, também o PyInstaller (já em `requirements-dev.txt`).
+- Conversor: compilador C++17 (Visual Studio 2022 no Windows; g++ no Linux), CMake 3.21 ou superior e as dependências do conda-forge em `conversor/ambiente.yml` (OpenCASCADE 8.0.2 sem VTK e cpp-httplib), instaladas com micromamba ou conda.
+- Python 3, só para os testes do conversor (biblioteca padrão).
 
 ## Visualizador
 
@@ -20,12 +21,17 @@ npm run build     # gera dist/SATUS_Visualizador_STEP.html
 
 ```
 cd conversor
-pip install -r requirements-dev.txt
-python -m unittest discover -s tests -v              # valores exatos, árvore, formato, serviço
-python iniciar.py servir                             # serviço sem ícone, para testar com o visualizador
-python iniciar.py converter arquivo.step -q normal   # gera arquivo.satusmalha
-pyinstaller empacotamento/satus_conversor.spec --noconfirm   # no Windows: gera dist/SATUS_Conversor_STEP
+micromamba create -f ambiente.yml && micromamba activate satus-conversor
+# Windows: rodar no "x64 Native Tools Command Prompt for VS 2022" e usar -DCMAKE_PREFIX_PATH=%CONDA_PREFIX%\Library
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=$CONDA_PREFIX -DCMAKE_INSTALL_PREFIX=build/instalado
+cmake --build build
+cmake --install build                                # executáveis + só as DLLs que eles usam, em build/instalado
+python tests/test_conversor.py build/instalado       # valores exatos, árvore, formato, serviço, memória parado
+build/instalado/SATUS_Conversor_STEP --sem-bandeja --console   # serviço, para testar com o visualizador
+build/instalado/satus_motor arquivo.step -q normal   # gera arquivo.satusmalha
 ```
+
+O `cmake --install` copia só as bibliotecas que os executáveis carregam (cerca de 60 DLLs, 48 MB) e, no Windows, o runtime do Visual C++.
 
 Os arquivos de teste ficam em `visualizador/test/` e são gerados por scripts (`gerar_*.py`, com OCP). **Não incluir STEP de clientes no repositório.**
 
@@ -34,7 +40,7 @@ Os arquivos de teste ficam em `visualizador/test/` e são gerados por scripts (`
 | Fluxo | Quando roda | O que faz |
 |---|---|---|
 | `visualizador.yml` | Push na `main` ou PR que mexa em `visualizador/`; tags `v*` | Testes, build do HTML, artifact; em tag, publica em Releases |
-| `conversor.yml` | Push na `main` ou PR que mexa em `conversor/` ou `visualizador/`; tags `conversor-v*` | Testes no Linux e no Windows; gera o executável e o pacote zip; **instala o pacote num Windows**, testa `/estado` e uma conversão, e desinstala; em tag, publica em Releases |
+| `conversor.yml` | Push na `main` ou PR que mexa em `conversor/` ou `visualizador/`; tags `conversor-v*` | Compila e testa no Linux e no Windows; gera o pacote zip; **instala o pacote num Windows**, testa `/estado`, uma conversão e a memória do serviço, e desinstala; em tag, publica em Releases |
 
 ## Versões
 
@@ -43,8 +49,8 @@ Versionamento semântico (MAJOR.MINOR.PATCH), separado por parte:
 | Parte | Onde mudar a versão | Tag |
 |---|---|---|
 | Visualizador | `visualizador/package.json` e `APP` em `visualizador/src/app.js` | `vX.Y.Z` |
-| Conversor | `conversor/satus_conversor/__init__.py` e `conversor/empacotamento/versao_windows.txt` | `conversor-vX.Y.Z` |
-| Formato da malha | `VERSAO` em `formato.py` e verificação em `core.js` | (ver FORMATO_MALHA.md) |
+| Conversor | `conversor/src/versao.hpp` (`SATUS_VERSAO` e `SATUS_VERSAO_RC`) e `project(... VERSION)` em `conversor/CMakeLists.txt` | `conversor-vX.Y.Z` |
+| Formato da malha | `SATUS_FORMATO_MALHA` em `versao.hpp` e verificação em `core.js` | (ver FORMATO_MALHA.md) |
 
 Para publicar uma versão:
 1. Atualize a versão e o [CHANGELOG](../CHANGELOG.md).
@@ -53,7 +59,7 @@ Para publicar uma versão:
 
 ## Rotina de manutenção
 
-- **Dependências:** atualizar `cadquery-ocp` e `occt-import-js` só com motivo (correção ou desempenho), rodando os testes dos dois lados. As versões estão fixas de propósito.
+- **Dependências:** atualizar o OpenCASCADE (`ambiente.yml`) e o `occt-import-js` só com motivo (correção ou desempenho), rodando os testes dos dois lados. As versões estão fixas de propósito. Manter a variante `novtk` do OpenCASCADE: a outra traz cerca de 300 MB de bibliotecas VTK.
 - **Ao mudar a lógica de medição:** os testes comparam com os valores exatos do kernel (`exato.json`) e têm tolerâncias; não afrouxar sem registrar o motivo.
 - **Alterações:** em branch própria com pull request (modelo em `.github/pull_request_template.md`). A `main` deve sempre gerar pacote verde no Actions.
 

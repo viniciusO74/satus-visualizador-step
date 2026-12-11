@@ -1,7 +1,7 @@
 ﻿# SATUS Conversor STEP: remove a instalação do usuário atual (programa e atalhos). Os registros (logs) ficam em %LOCALAPPDATA%\SATUS\ConversorSTEP.
 $ErrorActionPreference = 'Continue'
 $nome = 'SATUS Conversor STEP'
-Get-Process -Name 'SATUS_Conversor_STEP' -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process -Name 'SATUS_Conversor_STEP', 'satus_motor' -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 800
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Startup')) "$nome.lnk") -ErrorAction SilentlyContinue
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'SATUS'

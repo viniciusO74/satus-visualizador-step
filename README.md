@@ -4,10 +4,10 @@ Ferramenta interna da SATUS para abrir arquivos STEP, medir distâncias, arestas
 
 | Parte | O que é | Versão |
 |---|---|---|
-| [`visualizador/`](visualizador/) | Visualizador em **HTML único** (cerca de 11 MB): abre no Edge ou Chrome, sem internet. | 1.5.0 |
-| [`conversor/`](conversor/) | **SATUS Conversor STEP**: programa para Windows que roda em segundo plano e converte o STEP com OpenCASCADE nativo, em vários núcleos. O visualizador usa o conversor quando ele está ativo na máquina. | 1.0.0 |
+| [`visualizador/`](visualizador/) | Visualizador em **HTML único** (cerca de 11 MB): abre no Edge ou Chrome, sem internet. | 1.5.1 |
+| [`conversor/`](conversor/) | **SATUS Conversor STEP**: programa para Windows (C++) que roda em segundo plano e converte o STEP com OpenCASCADE nativo, em vários núcleos. Cerca de 50 MB instalados e 5 MB de memória parado. O visualizador usa o conversor quando ele está ativo na máquina. | 2.0.0 |
 
-Com o conversor, um STEP de 41 MB com 1.000 peças abriu em 27 s, contra 83 s só no navegador (ambiente de teste com 2 núcleos). Volume, área e centro de gravidade passam a vir exatos do kernel CAD. Sem o conversor, o visualizador funciona como antes.
+Com o conversor, um STEP de 41 MB com 1.000 peças abriu em 23 s, contra 87 s só no navegador (ambiente de teste com 2 núcleos). Volume, área e centro de gravidade passam a vir exatos do kernel CAD. Sem o conversor, o visualizador funciona como antes.
 
 O arquivo nunca sai do computador: o conversor atende só o próprio computador (`127.0.0.1`).
 
@@ -30,7 +30,7 @@ O arquivo nunca sai do computador: o conversor atende só o próprio computador 
 
 ```
 visualizador/   HTML único: interface (three.js), núcleo de medição, testes, build (Node.js 22)
-conversor/      SATUS Conversor STEP: Python 3.13 + OpenCASCADE (cadquery-ocp), serviço local, empacotamento
+conversor/      SATUS Conversor STEP: C++17 + OpenCASCADE 8 (conda-forge, sem VTK), serviço local, instalador
 docs/           documentação
 .github/        GitHub Actions (testes e pacotes) e modelos de issue e pull request
 ```
