@@ -22,8 +22,8 @@ Gravação: `conversor/src/conversao.cpp`. Leitura: `visualizador/src/core.js` (
 
 ```json
 {
-  "formato": "satus-malha", "versao": 1, "gerador": "SATUS Conversor STEP 2.0.0",
-  "unidade": "mm", "qualidade": "normal",
+  "formato": "satus-malha", "versao": 1, "gerador": "SATUS Conversor STEP 2.1.0",
+  "unidade": "mm", "qualidade": "normal",   // alta | normal | leve | muito_leve
   "raiz": { "name": "", "meshes": [], "children": [ { "name": "CONJ_A", "meshes": [0, 1], "children": [] } ] },
   "malhas": [
     {

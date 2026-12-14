@@ -4,13 +4,23 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
-import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, computeBatchedBoundsTree, disposeBatchedBoundsTree } from 'three-mesh-bvh';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
+THREE.BatchedMesh.prototype.computeBoundsTree = computeBatchedBoundsTree;
+THREE.BatchedMesh.prototype.disposeBoundsTree = disposeBatchedBoundsTree;
+THREE.BatchedMesh.prototype.raycast = acceleratedRaycast;
 
-const APP = { nome: 'Visualizador STEP', versao: '1.5.1', data: '11/12/2026' };
+const APP = { nome: 'Visualizador STEP', versao: '1.6.0', data: '14/12/2026' };
+
+/* níveis de precisão da malha; "auto" escolhe pelo tamanho do arquivo */
+const NIVEIS = ['muito_leve', 'leve', 'normal', 'alta'];
+const NOME_NIVEL = { alta: 'Alta', normal: 'Normal', leve: 'Leve', muito_leve: 'Muito leve' };
+const ERRO_NIVEL_NAVEGADOR = { leve: '2,7%', muito_leve: '7,3%' };   // erro máximo de volume medido nas peças de teste (leitura no navegador)
+function nivelAuto(bytes) { const mb = bytes / 1048576; return mb <= 30 ? 'normal' : mb <= 150 ? 'leve' : 'muito_leve'; }
+function nivelPreferido(v) { return v === 'rapida' ? 'leve' : (v === 'auto' || NOME_NIVEL[v]) ? v : 'auto'; }
 const $ = (id) => document.getElementById(id);
 const V3 = THREE.Vector3;
 
@@ -36,7 +46,7 @@ function lerNumero(txt) { const v = parseFloat(String(txt).trim().replace(/\./g,
 
 /* ---------------- estado ---------------- */
 const E = {
-  corpos: [], raiz: null, arquivo: null, qualidade: prefs.ler('qualidade', 'normal'),
+  corpos: [], raiz: null, arquivo: null, qualidade: nivelPreferido(prefs.ler('qualidade', 'auto')), nivel: 'normal',
   modo: 'corpo', vertical: prefs.ler('vertical', 'Y'), persp: false, arestas: true, transp: false,
   dens: lerNumero(prefs.ler('dens', '7850')) || 7850,
   selArestas: [], selFaces: [], medDist: [], medAng: [], pend: null, hover: null,
@@ -106,6 +116,7 @@ function desenhar() {
   const lado = new V3().crossVectors(cam.up, dir).normalize();
   luz.position.copy(ctrl.target).addScaledVector(dir, 10).addScaledVector(lado, -3).addScaledVector(cam.up, 4);
   luz.target.position.copy(ctrl.target);
+  if (lote && lote.arestasSujas) refazerArestas();
   renderer.setViewport(0, 0, w, h); renderer.setScissorTest(false);
   renderer.clear();
   renderer.render(cena, cam);
@@ -146,8 +157,27 @@ function criarControles() {
   ctrl.enableDamping = false; ctrl.zoomToCursor = true; ctrl.rotateSpeed = 0.9; ctrl.zoomSpeed = 1.4;
   ctrl.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
   ctrl.target.copy(alvo);
-  ctrl.addEventListener('change', pedir);
+  ctrl.addEventListener('change', () => { durantePasso(); pedir(); });
   ctrl.update();
+}
+/* modelos pesados: durante o giro, zoom e deslocamento, sem arestas e com resolução menor; volta ao parar */
+const PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 2);
+let interagindo = false, fimInteracao = null;
+function modeloPesado() { return lote && (lote.triangulos > 1500000 || E.corpos.length > 3000); }
+function durantePasso() {
+  if (!modeloPesado()) return;
+  if (!interagindo) {
+    interagindo = true;
+    lote.linhas.visible = false;
+    if (PIXEL_RATIO > 1) renderer.setPixelRatio(1);
+  }
+  clearTimeout(fimInteracao);
+  fimInteracao = setTimeout(() => {
+    interagindo = false;
+    if (lote) lote.linhas.visible = E.arestas;
+    if (PIXEL_RATIO > 1) renderer.setPixelRatio(PIXEL_RATIO);
+    pedir();
+  }, 200);
 }
 const DIRS = {
   Y: { iso: [1, 0.8, 1], frente: [0, 0, 1], tras: [0, 0, -1], dir: [1, 0, 0], esq: [-1, 0, 0], topo: [0, 1, 1e-4], base: [0, -1, 1e-4] },
@@ -283,7 +313,7 @@ async function converterLocal(a) {
   }, 700);
   try {
     progresso('Enviando ao conversor local…', 0.02);
-    const r = await fetch(`${CONV.url}/converter?qualidade=${encodeURIComponent(E.qualidade)}`, {
+    const r = await fetch(`${CONV.url}/converter?qualidade=${encodeURIComponent(E.nivel)}`, {
       method: 'POST', body: a.bytes, headers: { 'Content-Type': 'application/octet-stream', 'X-Nome-Arquivo': encodeURIComponent(a.nome) }
     });
     if (!r.ok) {
@@ -313,20 +343,24 @@ async function abrirArquivo(file) {
   } catch (e) { aviso('Não foi possível abrir o arquivo: ' + (e.message || e)); }
   E.carregando = false; $('carregando').classList.add('oculto');
 }
-async function carregar() {
+async function carregar(nivelForcado) {
   const a = E.arquivo; if (!a) return;
   const t0 = performance.now();
   const ext = (a.nome.split('.').pop() || '').toLowerCase();
+  E.nivel = nivelForcado || (E.qualidade === 'auto' ? nivelAuto(a.tamanho) : E.qualidade);
   let res = null;
   if ((ext === 'step' || ext === 'stp') && (CONV.info || await verificarConversor())) {
-    try { res = await processarArquivo(a.bytes, a.nome, E.qualidade, progresso, await converterLocal(a)); }
+    try { res = await processarArquivo(a.bytes, a.nome, E.nivel, progresso, await converterLocal(a)); }
     catch (e) {
       if (e.status === 422) throw e;                       // arquivo inválido: o navegador também não leria
       aviso('Conversor local indisponível (' + (e.message || e) + '). Abrindo no navegador, mais lento.');
       await verificarConversor();
     }
   }
-  if (!res) res = await processarArquivo(a.bytes, a.nome, E.qualidade, progresso);
+  if (!res) {
+    if (a.tamanho > 400 * 1048576) aviso('Arquivo muito grande para o navegador: sem o conversor local ele pode não abrir. Instale ou inicie o SATUS Conversor STEP.');
+    res = await processarArquivo(a.bytes, a.nome, E.nivel, progresso);
+  }
   progresso('Montando a cena…', 1);
   await new Promise((r) => setTimeout(r, 20));
   montarCena(res);
@@ -334,62 +368,114 @@ async function carregar() {
   document.title = a.nome + ' · SATUS Visualizador STEP';
   $('vazio').classList.add('oculto');
   const nTri = E.corpos.reduce((s, c) => s + c.d.nTri, 0);
-  $('estado').textContent = `${E.corpos.length} corpo(s) · ${nTri.toLocaleString('pt-BR')} triângulos · ${nf(a.tamanho / 1048576, 1)} MB · aberto em ${nf((performance.now() - t0) / 1000, 1)} s · ${E.exato ? 'conversor local, medidas exatas' : 'leitura no navegador'}`;
+  $('estado').textContent = `${E.corpos.length.toLocaleString('pt-BR')} corpo(s) · ${nTri.toLocaleString('pt-BR')} triângulos · malha ${NOME_NIVEL[E.nivel]} · ${nf(a.tamanho / 1048576, 1)} MB · aberto em ${nf((performance.now() - t0) / 1000, 1)} s · ${E.exato ? 'conversor local, medidas exatas' : 'leitura no navegador'}`;
+  mostrarRefinar();
 }
 
+/* Desenho agrupado: todos os corpos num só objeto (BatchedMesh) e todas as arestas num só traço.
+   A placa de vídeo recebe poucos pedidos de desenho por quadro, e não um ou dois por corpo:
+   é o que mantém o giro e o zoom fluidos em montagens com milhares de corpos. */
+let lote = null;   // { malha, linhas, faixas (arestas por corpo), triIni (1o triângulo de cada corpo), triangulos, arestasSujas }
 function limparCena() {
-  E.corpos.forEach((c) => { c.mesh.geometry.disposeBoundsTree && c.mesh.geometry.boundsTree && c.mesh.geometry.disposeBoundsTree(); c.mesh.geometry.dispose(); c.mesh.material.dispose(); c.linhas.geometry.dispose(); });
+  if (lote) {
+    if (lote.malha.boundsTrees) lote.malha.disposeBoundsTree();
+    lote.malha.dispose(); lote.malha.material.dispose(); lote.linhas.geometry.dispose();
+    lote = null;
+  }
   grupoCorpos.clear(); E.corpos = [];
   limparMedicoes(true);
 }
 const COR_PADRAO = [0.74, 0.76, 0.78];
+const cTmp = new THREE.Color(), cTmp2 = new THREE.Color();
 function montarCena(res) {
   limparCena();
-  const cTmp = new THREE.Color();
-  res.malhas.forEach((m, i) => {
+  const ms = res.malhas, n = ms.length;
+  const temCorFace = ms.some((m) => m.fCor);
+  let nv = 0, ni = 0, nl = 0, nTri = 0;
+  ms.forEach((m) => { nv += m.pos.length / 3; ni += m.idx.length; nl += m.linhas.length; nTri += m.nTri; });
+  const mat = new THREE.MeshStandardMaterial({ metalness: 0.15, roughness: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, vertexColors: temCorFace });
+  const malha = new THREE.BatchedMesh(Math.max(n, 1), Math.max(nv, 3), Math.max(ni, 3), mat);
+  malha.sortObjects = false;
+  const posL = new Float32Array(nl), faixas = new Array(n), triIni = new Uint32Array(n);
+  let ofsL = 0;
+  ms.forEach((m, i) => {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3));
     g.setIndex(new THREE.BufferAttribute(m.idx, 1));
     if (m.nor) g.setAttribute('normal', new THREE.BufferAttribute(m.nor, 3)); else g.computeVertexNormals();
     const base = m.cor || COR_PADRAO;
-    const mat = new THREE.MeshStandardMaterial({ metalness: 0.15, roughness: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-    if (m.fCor) {
-      const cores = new Float32Array(m.pos.length);
-      for (let t = 0; t < m.nTri; t++) {
-        const f = m.triFace[t]; let r = base[0], gg = base[1], b = base[2];
-        if (f < m.nFaces && m.fCor[3 * f] >= 0) { r = m.fCor[3 * f]; gg = m.fCor[3 * f + 1]; b = m.fCor[3 * f + 2]; }
-        cTmp.setRGB(r, gg, b, THREE.SRGBColorSpace);
-        for (let k = 0; k < 3; k++) { const v = 3 * m.idx[3 * t + k]; cores[v] = cTmp.r; cores[v + 1] = cTmp.g; cores[v + 2] = cTmp.b; }
+    if (temCorFace) {
+      // cor por vértice (todas as geometrias do lote precisam do mesmo atributo): cor das faces ou branco
+      const cores = new Uint8Array(m.pos.length).fill(255);
+      if (m.fCor) {
+        for (let t = 0; t < m.nTri; t++) {
+          const f = m.triFace[t];
+          if (f < m.nFaces && m.fCor[3 * f] >= 0) cTmp.setRGB(m.fCor[3 * f], m.fCor[3 * f + 1], m.fCor[3 * f + 2], THREE.SRGBColorSpace);
+          else cTmp.setRGB(base[0], base[1], base[2], THREE.SRGBColorSpace);
+          for (let k = 0; k < 3; k++) { const v = 3 * m.idx[3 * t + k]; cores[v] = cTmp.r * 255; cores[v + 1] = cTmp.g * 255; cores[v + 2] = cTmp.b * 255; }
+        }
       }
-      g.setAttribute('color', new THREE.BufferAttribute(cores, 3)); mat.vertexColors = true;
-    } else mat.color.setRGB(base[0], base[1], base[2], THREE.SRGBColorSpace);
-    const mesh = new THREE.Mesh(g, mat);
-    const gl = new THREE.BufferGeometry(); gl.setAttribute('position', new THREE.BufferAttribute(m.linhas, 3));
-    const linhas = new THREE.LineSegments(gl, matAresta); linhas.visible = E.arestas;
-    const corpo = {
-      id: i, nome: m.nome || 'Corpo ' + (i + 1), d: m, mesh, linhas, visivel: true, sel: false, linhaArv: null, faceCad: null,
+      g.setAttribute('color', new THREE.BufferAttribute(cores, 3, true));
+    }
+    const gid = malha.addGeometry(g);
+    malha.addInstance(gid);
+    triIni[i] = malha.getGeometryRangeAt(gid).indexStart / 3;
+    g.dispose();
+    posL.set(m.linhas, ofsL); faixas[i] = [ofsL / 3, m.linhas.length / 3]; ofsL += m.linhas.length;
+    m.linhas = null;                                          // já copiadas para o traço único
+    const corBase = new THREE.Color();
+    if (m.fCor) corBase.setRGB(1, 1, 1); else corBase.setRGB(base[0], base[1], base[2], THREE.SRGBColorSpace);
+    malha.setColorAt(i, corBase);
+    E.corpos.push({
+      id: i, nome: m.nome || 'Corpo ' + (i + 1), d: m, corBase, visivel: true, sel: false, linhaArv: null, faceCad: null,
       caixa: new THREE.Box3(new V3(...m.min), new V3(...m.max))
-    };
-    mesh.userData.corpo = corpo;
-    grupoCorpos.add(mesh, linhas);
-    E.corpos.push(corpo);
+    });
   });
+  const gl = new THREE.BufferGeometry(); gl.setAttribute('position', new THREE.BufferAttribute(posL, 3));
+  const linhas = new THREE.LineSegments(gl, matAresta); linhas.visible = E.arestas; linhas.frustumCulled = false;
+  malha.frustumCulled = false;
+  grupoCorpos.add(malha, linhas);
+  lote = { malha, linhas, faixas, triIni, triangulos: nTri, arestasSujas: false };
   E.raiz = res.raiz; E.materiais = res.materiais || null; E.exato = !!res.exato;
   infoMateriais();
   aplicarTransparencia();
   montarArvore();
   enquadrar('iso');
   atualizarPropriedades(); desenharPainel();
-  // árvores de aceleração de clique, em segundo plano
-  const fila = E.corpos.filter((c) => c.d.nTri > 1500).sort((a, b) => b.d.nTri - a.d.nTri);
+  // árvores de aceleração de clique, em segundo plano (indirect: não reordena os triângulos, pois a face de cada um depende da ordem)
+  malha.boundsTrees = new Array(n).fill(null);
+  const esteLote = lote, fila = E.corpos.filter((c) => c.d.nTri > 1500).sort((a, b) => b.d.nTri - a.d.nTri);
   (function passo() {
+    if (lote !== esteLote) return;
     const t = performance.now();
-    while (fila.length && performance.now() - t < 12) { const c = fila.shift(); if (E.corpos.includes(c)) c.mesh.geometry.computeBoundsTree({ indirect: true }); } // indirect: não reordena os triângulos (a face de cada triângulo depende da ordem)
+    while (fila.length && performance.now() - t < 12) malha.computeBoundsTree(fila.shift().id, { indirect: true });
     if (fila.length) setTimeout(passo, 0);
   })();
 }
+/* arestas só dos corpos visíveis: refeitas ao mostrar ou ocultar corpos */
+function refazerArestas() {
+  lote.arestasSujas = false;
+  const g = lote.linhas.geometry;
+  if (E.corpos.every((c) => c.visivel)) { g.setIndex(null); g.setDrawRange(0, Infinity); return; }
+  let tot = 0;
+  E.corpos.forEach((c) => { if (c.visivel) tot += lote.faixas[c.id][1]; });
+  const idx = new Uint32Array(tot);
+  let k = 0;
+  E.corpos.forEach((c) => { if (!c.visivel) return; const [ini, cnt] = lote.faixas[c.id]; for (let j = 0; j < cnt; j++) idx[k++] = ini + j; });
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+}
+/* cor de cada corpo no lote: própria, realce da seleção, e clareada sob o cursor */
+function pintar(c) {
+  if (!lote) return;
+  cTmp2.copy(c.sel ? cTmp.setHex(corTema().realce) : c.corBase);
+  if (c === corpoHover) cTmp2.lerp(cTmp.setHex(corTema().hover), c.sel ? 0.25 : 0.45);
+  lote.malha.setColorAt(c.id, cTmp2);
+}
 function aplicarTransparencia() {
-  E.corpos.forEach((c) => { c.mesh.material.transparent = E.transp; c.mesh.material.opacity = E.transp ? 0.35 : 1; c.mesh.material.depthWrite = !E.transp; c.mesh.material.needsUpdate = true; });
+  if (!lote) return;
+  const m = lote.malha.material;
+  m.transparent = E.transp; m.opacity = E.transp ? 0.35 : 1; m.depthWrite = !E.transp; m.needsUpdate = true;
+  lote.malha.sortObjects = E.transp;
   pedir();
 }
 
@@ -461,17 +547,15 @@ function filtrarArvore() {
 }
 function corposFiltrados() { return Array.from(document.querySelectorAll('#arvore .folha:not(.fora)')).map((f) => E.corpos[+f.dataset.corpo]); }
 function visibilidade(c, v) {
-  c.visivel = v; c.mesh.visible = v; c.linhas.visible = v && E.arestas;
+  c.visivel = v;
+  if (lote) { lote.malha.setVisibleAt(c.id, v); lote.arestasSujas = true; }
   if (c.linhaArv) { c.linhaArv.querySelector('input').checked = v; c.linhaArv.classList.toggle('apagado', !v); }
 }
 
 /* ---------------- seleção de corpos e propriedades ---------------- */
 function marcarCorpo(c, sel) {
-  const m = c.mesh.material;
-  if (sel && !c.corOrig) { c.corOrig = { cor: m.color.clone(), vc: m.vertexColors }; m.vertexColors = false; m.needsUpdate = true; }
-  if (sel) m.color.setHex(corTema().realce);
-  else if (c.corOrig) { m.color.copy(c.corOrig.cor); m.vertexColors = c.corOrig.vc; m.needsUpdate = true; c.corOrig = null; }
   c.sel = sel;
+  pintar(c);
   if (c.linhaArv) c.linhaArv.classList.toggle('sel', sel);
 }
 function aposSelecao() { atualizarPropriedades(); desenharPainel(); pedir(); }
@@ -520,6 +604,7 @@ function atualizarPropriedades() {
     h += '</table>';
   }
   if (s.abertos) h += `<p class="alerta"><b>Atenção:</b> ${s.abertos} corpo(s) com superfície aberta. Sem volume fechado, eles não entram no volume nem no peso (a área entra).</p>`;
+  if (es.lista.length && !E.exato && ERRO_NIVEL_NAVEGADOR[E.nivel]) h += `<p class="alerta"><b>Peso e volume aproximados:</b> malha ${NOME_NIVEL[E.nivel]} lida no navegador (erro de até ${ERRO_NIVEL_NAVEGADOR[E.nivel]}). Para valores exatos, use o conversor local ou refine para a malha Normal.</p>`;
   cx.innerHTML = h; atualizarResumo();
 }
 
@@ -537,11 +622,13 @@ function raio(ev) {
   const r = renderer.domElement.getBoundingClientRect();
   const x = ev.clientX - r.left, y = ev.clientY - r.top;
   raycaster.setFromCamera(new THREE.Vector2((x / r.width) * 2 - 1, -(y / r.height) * 2 + 1), cam);
-  const alvos = []; E.corpos.forEach((c) => { if (c.visivel) alvos.push(c.mesh); });
-  const hits = raycaster.intersectObjects(alvos, false);
+  if (!lote) return null;
+  const hits = raycaster.intersectObject(lote.malha, false);
   if (!hits.length) return null;
-  const h = hits[0], c = h.object.userData.corpo;
-  return { corpo: c, ponto: h.point.clone(), tri: h.faceIndex, face: c.d.triFace[h.faceIndex], px: x, py: y };
+  const h = hits[0], c = E.corpos[h.batchId];
+  if (!c) return null;
+  const tri = h.faceIndex - lote.triIni[c.id];             // triângulo dentro do corpo
+  return { corpo: c, ponto: h.point.clone(), tri, face: c.d.triFace[tri], px: x, py: y };
 }
 function maisProximoNaCadeia(cd, q) {
   const p = cd.pts, n = p.length / 3; let melhor = Infinity, bx = 0, by = 0, bz = 0;
@@ -623,13 +710,12 @@ function limparGrupo(g) { g.children.slice().forEach((o) => { g.remove(o); if (o
 let corpoHover = null;
 function mostrarHover(cap) {
   limparGrupo(grupoHover); removerMarcas('hover');
-  if (corpoHover) corpoHover.mesh.material.emissive.setHex(0);
-  corpoHover = null;
+  if (corpoHover) { const ant = corpoHover; corpoHover = null; pintar(ant); }
   const dica = $('dica');
   if (!cap) { dica.classList.add('oculto'); tela.style.cursor = ''; pedir(); return; }
   dica.textContent = cap.dica; dica.classList.remove('oculto');
   tela.style.cursor = cap.tipo === 'nada' ? 'not-allowed' : 'pointer';
-  if (cap.tipo === 'corpo') { cap.corpo.mesh.material.emissive.setHex(corTema().hover); cap.corpo.mesh.material.emissiveIntensity = cap.corpo.sel ? 0.15 : 0.3; corpoHover = cap.corpo; }
+  if (cap.tipo === 'corpo') { corpoHover = cap.corpo; pintar(cap.corpo); }
   else if (cap.tipo === 'face') grupoHover.add(malhaDaFace(cap.corpo, cap.face, matFaceHover));
   else if (cap.tipo === 'aresta') grupoHover.add(linhaDaCadeia(cap.cd, matLinhaHover));
   else if (cap.tipo === 'ponto') { if (cap.cd) grupoHover.add(linhaDaCadeia(cap.cd, matLinhaHover)); novaMarca(cap.ponto, 'ponto hov', '', 'hover'); }
@@ -792,8 +878,8 @@ function textoResultados() {
   E.selFaces.forEach((f, i) => L.push(`Face ${i + 1}: ${fArea(f.corpo.d.fArea[f.face])}`));
   if (E.selFaces.length > 1) L.push('Área total: ' + fArea(E.selFaces.reduce((t, f) => t + f.corpo.d.fArea[f.face], 0)));
   E.medAng.forEach((m, i) => L.push(`A${i + 1}: ${fAng(m.ang)} (${m.desc})`));
-  if (E.exato) L.push('Volume, área e centro de gravidade exatos do CAD (conversor local); distâncias, arestas e ângulos pela malha (precisão ' + $('qualidade').selectedOptions[0].textContent + ').');
-  else L.push('Valores calculados pela malha (precisão ' + $('qualidade').selectedOptions[0].textContent + ').');
+  if (E.exato) L.push('Volume, área e centro de gravidade exatos do CAD (conversor local); distâncias, arestas e ângulos pela malha (precisão ' + NOME_NIVEL[E.nivel] + ').');
+  else L.push('Valores calculados pela malha (precisão ' + NOME_NIVEL[E.nivel] + ')' + (ERRO_NIVEL_NAVEGADOR[E.nivel] ? '; peso e volume aproximados (erro de até ' + ERRO_NIVEL_NAVEGADOR[E.nivel] + ').' : '.'));
   return L.join('\n');
 }
 
@@ -812,7 +898,7 @@ renderer.domElement.addEventListener('pointerup', (ev) => {
 renderer.domElement.addEventListener('pointermove', (ev) => {
   if (ev.buttons) { if (E.hover) { E.hover = null; mostrarHover(null); } return; }
   hoverEv = ev;
-  if (!hoverPend) { hoverPend = true; requestAnimationFrame(() => { hoverPend = false; if (!E.corpos.length || !hoverEv) return; const cap = capturar(raio(hoverEv)); E.hover = cap; mostrarHover(cap); }); }
+  if (!hoverPend) { hoverPend = true; requestAnimationFrame(() => { hoverPend = false; if (!E.corpos.length || !hoverEv || interagindo) return; const cap = capturar(raio(hoverEv)); E.hover = cap; mostrarHover(cap); }); }
 });
 renderer.domElement.addEventListener('pointerleave', () => { hoverEv = null; E.hover = null; mostrarHover(null); });
 renderer.domElement.addEventListener('contextmenu', (ev) => ev.preventDefault());
@@ -825,7 +911,7 @@ function definirModo(m) {
 document.querySelectorAll('#modos button').forEach((b) => { b.onclick = () => definirModo(b.dataset.modo); });
 document.querySelectorAll('#vistas button').forEach((b) => { b.onclick = () => { if (b.dataset.vista === 'enq') enquadrar(null); else enquadrar(b.dataset.vista); }; });
 function alternador(id, ini, fn) { const b = $(id); const set = (v) => { b.classList.toggle('ativo', v); b.setAttribute('aria-pressed', String(v)); }; set(ini); b.onclick = () => { const v = !b.classList.contains('ativo'); set(v); fn(v); }; }
-alternador('bt-arestas', true, (v) => { E.arestas = v; E.corpos.forEach((c) => { c.linhas.visible = v && c.visivel; }); pedir(); });
+alternador('bt-arestas', true, (v) => { E.arestas = v; if (lote) lote.linhas.visible = v; pedir(); });
 alternador('bt-persp', false, (v) => trocarProjecao(v));
 alternador('bt-transp', false, (v) => { E.transp = v; aplicarTransparencia(); });
 $('bt-vertical').onclick = () => { E.vertical = E.vertical === 'Y' ? 'Z' : 'Y'; prefs.gravar('vertical', E.vertical); $('bt-vertical').textContent = 'Vertical: ' + E.vertical; criarControles(); enquadrar('iso'); };
@@ -842,10 +928,21 @@ $('arq').onchange = (ev) => { const f = ev.target.files[0]; ev.target.value = ''
 ['dragleave', 'drop'].forEach((t) => window.addEventListener(t, (ev) => { ev.preventDefault(); if (t === 'drop' || ev.relatedTarget === null) $('visor').classList.remove('solta'); }));
 window.addEventListener('drop', (ev) => { const f = ev.dataTransfer && ev.dataTransfer.files[0]; if (f) abrirArquivo(f); });
 $('qualidade').value = E.qualidade;
-$('qualidade').onchange = async (ev) => {
-  E.qualidade = ev.target.value; prefs.gravar('qualidade', E.qualidade);
-  if (E.arquivo && !E.carregando) { E.carregando = true; progresso('Reprocessando com a nova precisão…', 0.05); try { await carregar(); } catch (e) { aviso('Falha ao reprocessar: ' + (e.message || e)); } E.carregando = false; $('carregando').classList.add('oculto'); }
-};
+async function reprocessar(nivelForcado) {
+  if (!E.arquivo || E.carregando) return;
+  E.carregando = true; progresso('Reprocessando com a nova precisão…', 0.05);
+  try { await carregar(nivelForcado); } catch (e) { aviso('Falha ao reprocessar: ' + (e.message || e)); }
+  E.carregando = false; $('carregando').classList.add('oculto');
+}
+$('qualidade').onchange = (ev) => { E.qualidade = ev.target.value; prefs.gravar('qualidade', E.qualidade); reprocessar(); };
+/* Refinar: reabre o arquivo um nível acima (ex.: para medir superfícies curvas), sem mudar a preferência */
+function proximoNivel() { const i = NIVEIS.indexOf(E.nivel); return i >= 0 && i < NIVEIS.indexOf('normal') ? NIVEIS[i + 1] : null; }
+function mostrarRefinar() {
+  const b = $('bt-refinar'), prox = E.arquivo && proximoNivel();
+  b.classList.toggle('oculto', !prox);
+  if (prox) { b.textContent = 'Refinar malha: ' + NOME_NIVEL[prox]; b.title = `Reabre o arquivo com a malha ${NOME_NIVEL[prox]} (curvas mais suaves e medidas em superfícies curvas mais precisas). Leva o tempo de uma nova abertura.`; }
+}
+$('bt-refinar').onclick = () => { const prox = proximoNivel(); if (prox) reprocessar(prox); };
 $('bt-mostrar').onclick = () => { E.corpos.forEach((c) => visibilidade(c, true)); document.querySelectorAll('#arvore input').forEach((i) => { i.checked = true; }); atualizarPropriedades(); pedir(); };
 $('bt-ocultar').onclick = () => { const s = E.corpos.filter((c) => c.sel); if (!s.length) return; s.forEach((c) => { visibilidade(c, false); marcarCorpo(c, false); }); aposSelecao(); };
 $('bt-isolar').onclick = () => { const s = E.corpos.filter((c) => c.sel); if (!s.length) return; E.corpos.forEach((c) => visibilidade(c, c.sel)); atualizarPropriedades(); enquadrar(null); };
@@ -895,7 +992,7 @@ function aplicarTema(t) {
   matAresta.color.setHex(c.aresta); matAresta.opacity = c.opAresta;
   matLinhaSel.color.setHex(c.realce); matLinhaHover.color.setHex(c.hover); matLinhaMed.color.setHex(c.medida);
   matFaceSel.color.setHex(c.realce); matFaceHover.color.setHex(c.hover);
-  E.corpos.forEach((cp) => { if (cp.sel) cp.mesh.material.color.setHex(c.realce); });
+  E.corpos.forEach((cp) => { if (cp.sel) pintar(cp); });
   pedir();
 }
 $('bt-tema').onclick = () => aplicarTema(document.documentElement.dataset.tema === 'escuro' ? 'claro' : 'escuro');
@@ -924,4 +1021,4 @@ aplicarBarras(); enquadrar('iso');
 atualizarPropriedades(); desenharPainel();
 verificarConversor();
 window.addEventListener('focus', () => { if (!E.carregando) verificarConversor(); });
-window.SATUS_VISOR = { E, CONV, verificarConversor, abrirArquivo, enquadrar, definirModo, capturar, clicar, paraTela };   // apoio a testes
+window.SATUS_VISOR = { E, CONV, verificarConversor, abrirArquivo, lote: () => lote, renderer, reprocessar, pedir, enquadrar, definirModo, capturar, clicar, paraTela };   // apoio a testes

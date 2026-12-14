@@ -1,12 +1,12 @@
 # SATUS Visualizador STEP: contexto para o Claude
 
-Leia este arquivo antes de alterar o projeto. Ele resume decisões, estado atual e pendências até 11/12/2026 (visualizador v1.5.1, conversor 2.0.0). Documentação completa em `docs/`.
+Leia este arquivo antes de alterar o projeto. Ele resume decisões, estado atual e pendências até 14/12/2026 (visualizador v1.6.0, conversor 2.1.0). Documentação completa em `docs/`.
 
 ## O que é
 
 Ferramenta interna da SATUS para abrir STEP, medir e pesar, em duas partes:
-- `visualizador/`: **HTML único** (cerca de 11 MB), abre no Edge ou Chrome sem internet. Versão **1.5.1** (11/12/2026).
-- `conversor/`: **SATUS Conversor STEP**, programa Windows em **C++** com OpenCASCADE 8.0.2 sem VTK (conda-forge), em segundo plano, serviço em `127.0.0.1:47812`. O HTML usa o conversor quando ele está ativo (abre mais rápido e com volume/área/CG exatos); sem ele, lê no navegador (WASM) como antes. Versão **2.0.0**: cerca de 50 MB instalados, cerca de 13 MB de memória parado (Windows).
+- `visualizador/`: **HTML único** (cerca de 11 MB), abre no Edge ou Chrome sem internet. Versão **1.6.0** (14/12/2026).
+- `conversor/`: **SATUS Conversor STEP**, programa Windows em **C++** com OpenCASCADE 8.0.2 sem VTK (conda-forge), em segundo plano, serviço em `127.0.0.1:47812`. O HTML usa o conversor quando ele está ativo (abre mais rápido e com volume/área/CG exatos); sem ele, lê no navegador (WASM) como antes. Versão **2.1.0**: cerca de 50 MB instalados, cerca de 13 MB de memória parado (Windows), sem arquivos temporários.
 
 Responsável: Vinícius Oliveira (Diretor). Manutenção a ser passada ao Abilio (TI/SGI); instalação: Vinícius na máquina dele, Abilio nas demais (10 a 20).
 
@@ -22,6 +22,7 @@ Responsável: Vinícius Oliveira (Diretor). Manutenção a ser passada ao Abilio
 - Código em GitHub privado com build automático (GitHub Actions).
 - 10/12/2026: **conversor local instalado** aceito; o HTML continua como visualizador, para integrar com o Atlas e permitir visualização pelo cliente (só ver e medir, sem abrir arquivos). Colab/Kaggle descartados para o dia a dia.
 - 11/12/2026: conversor **reescrito em C++** para enxugar a instalação (de cerca de 1 GB para cerca de 50 MB) mantendo a qualidade e com pouca memória em segundo plano. Versão Python (1.0.0) removida do repositório (fica no histórico do git).
+- 14/12/2026: modelos reais da SATUS: grandes 60-80 MB, muito grandes 200-300 MB (layouts com até 30 mil corpos). Precisão automática aprovada: até 30 MB Normal, até 150 MB Leve, acima Muito leve; níveis também sem o conversor (com aviso de peso aproximado). Norton comum (sem console central) em todas as máquinas.
 - Acesso online do cliente: **não implementar sem liberação** (ver Pendências).
 
 ## Arquitetura
@@ -29,11 +30,12 @@ Responsável: Vinícius Oliveira (Diretor). Manutenção a ser passada ao Abilio
 Detalhes em `docs/ARQUITETURA.md`; formato da malha em `docs/FORMATO_MALHA.md`.
 
 - `visualizador/src/core.js`: núcleo, roda em Web Worker. Leitura pelo occt-import-js (WASM) ou pela malha SATUS do conversor (`processarMalhaSatus`); caminho comum `processarResultado` (materiais `lerMateriais`, estrutura `lerProdutos`/`lerEstrutura`, árvore `reconstruirArvore`, arestas e áreas `processarMalha`); `aplicarExato` troca volume/área/CG pelos exatos do conversor.
-- `visualizador/src/app.js`: interface e visor 3D (three.js, three-mesh-bvh com `indirect: true`, pois a ordem dos triângulos define a face). Modos Corpo, Distância, Aresta, Área e Ângulo. Conversor: `verificarConversor`, `converterLocal` (recua para o WASM se falhar, exceto arquivo inválido, 422).
+- `visualizador/src/app.js`: interface e visor 3D. **Desenho agrupado**: um `THREE.BatchedMesh` para todos os corpos (instância i = corpo i; `setColorAt`/`setVisibleAt`; `pintar(c)` aplica cor base, realce e hover) e um `LineSegments` para todas as arestas (`refazerArestas` ao ocultar). Seleção: three-mesh-bvh `computeBatchedBoundsTree(i, {indirect: true})` (a ordem dos triângulos define a face); triângulo local = `faceIndex - lote.triIni[i]`. `durantePasso` tira arestas e resolução durante a interação em modelos pesados. Níveis: `NIVEIS`, `nivelAuto`, `E.qualidade` (preferência, padrão `auto`) e `E.nivel` (usado no arquivo aberto); botão Refinar. Modos Corpo, Distância, Aresta, Área e Ângulo. Conversor: `verificarConversor`, `converterLocal` (recua para o WASM se falhar, exceto arquivo inválido, 422).
+  - `core.js` devolve os pontos das arestas de cada corpo num só `cadPts` (vistas por cadeia): transferir um bloco por aresta travava o navegador (90 s no layout de 9.639 corpos).
 - `visualizador/src/template.html`: página e estilos (tokens do Manual de Marca). `build.mjs` gera `dist/SATUS_Visualizador_STEP.html`.
 - `conversor/src/` (C++17): dois executáveis.
-  - `SATUS_Conversor_STEP` (`servico.cpp`, `processo.cpp`, `bandeja.cpp`, `registro.cpp`): HTTP local (cpp-httplib), CORS só origem `null`, locais e `SATUS_ORIGENS`; uma conversão por vez; ícone na bandeja; log em `%LOCALAPPDATA%\SATUS\ConversorSTEP`. Não carrega o OpenCASCADE.
-  - `satus_motor` (`motor.cpp`, `conversao.cpp`): um processo por arquivo. STEPCAFControl, árvore completa, malha de peças únicas numa chamada paralela (deflexão relativa à diagonal do modelo), extração e BRepGProp em paralelo, grava SATUSMSH v1 direto no arquivo. Progresso na saída padrão: `P fr texto`, `OK ...`, `ERRO 1|0 msg` (1 = arquivo inválido, código 2).
+  - `SATUS_Conversor_STEP` (`servico.cpp`, `processo.cpp`, `bandeja.cpp`, `registro.cpp`): HTTP local (cpp-httplib), CORS só origem `null`, locais e `SATUS_ORIGENS`; uma conversão por vez; ícone na bandeja; log em `%LOCALAPPDATA%\SATUS\ConversorSTEP`. Não carrega o OpenCASCADE. Chama `satus_motor - - -q NIVEL`: STEP pela entrada padrão, malha pela saída padrão, progresso pela saída de erro (sem arquivos temporários).
+  - `satus_motor` (`motor.cpp`, `conversao.cpp`): um processo por arquivo. STEPCAFControl, árvore completa, malha de peças únicas numa chamada paralela (deflexão relativa à diagonal do modelo), extração e BRepGProp em paralelo (área do corpo = soma das faces; cores por face numa tabela por peça), nomes genéricos ("COMPOUND"...) trocados pelo do conjunto pai. Níveis: alta, normal, leve (= rapida), muito_leve (0,003; 0,9). Saída de erro: `P fr texto`, `OK ...`, `ERRO 1|0 msg` (1 = arquivo inválido, código 2).
   - Versão em `src/versao.hpp` (e `project VERSION` no CMakeLists). Dependências fixas em `conversor/ambiente.yml` (`occt=8.0.2=novtk*`, `cpp-httplib=0.69.0`). Manter a variante `novtk`.
 - `conversor/empacotamento/instalador/`: instalador por usuário (`instalar.ps1`/`.cmd`, sem admin; atalhos e início com o Windows). Pacote gerado e testado em Windows pelo workflow `conversor.yml` (micromamba + MSVC + CMake).
 
@@ -61,16 +63,17 @@ cd conversor && cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=$CONDA_PREFIX -
 
 No ambiente do Claude (sem conda): baixar os pacotes `.conda` direto de conda.anaconda.org (occt novtk e dependências, cpp-httplib) e extrair; usar `-DCMAKE_PREFIX_PATH` para a pasta extraída. github.com e prefix.dev são bloqueados pelo proxy.
 
-Desempenho (STEP sintético 41 MB, 1.000 peças, 2 núcleos, Normal): navegador 87 s; conversor C++ 23 s até a tela (motor 19 s: leitura 4 s, transferência 6 s, malha 7 s, extração 2 s); pico de memória do motor 0,8 GB (liberada ao terminar); serviço parado cerca de 13 MB no Windows (5 MB no Linux). Instalado no Windows: 51,6 MB; pacote zip 24,3 MB.
+Desempenho (14/12/2026, ambiente de 2 núcleos, Chrome, automático): C126021 65 MB, 2.864 corpos, Leve: 53 s até a tela (conversor 40 s); layout 195 MB, 9.639 corpos, Muito leve: 111 s (conversor 99 s; na máquina do usuário a v2.0 levava 303 s); layout 216 MB, 30.185 corpos, Muito leve: 157 s (conversor 111 s). 11 pedidos de desenho por quadro em todos (antes: cerca de 5.700 no C126021). Pico de memória do motor: 1,1 / 3,4 / 3,8 GB; navegador até 1,1 GB. Gargalo restante: transferência da geometria no OpenCASCADE (24 a 63 s, um núcleo). Serviço parado cerca de 13 MB no Windows. Instalado no Windows: 51,6 MB; pacote zip 24,3 MB. Testes com os arquivos reais: Playwright não consegue arquivos acima de cerca de 200 MB (limite de texto); usar Puppeteer (protocolTimeout: 0) e servir o arquivo por HTTP local.
 
 ## Pendências
 
-1. **Releases no GitHub:** o envio de tags pela sessão do Claude é recusado (403 do proxy). Criar pela interface: `v1.3.1` (commit `2e363b6`), `v1.4.0` (`4404767`), `v1.5.0` (`b481562`), `v1.5.1` e `conversor-v2.0.0` (último commit da `main`). Não criar `conversor-v1.0.0` (versão Python, substituída). Os workflows anexam o HTML e o pacote zip.
+1. **Releases no GitHub:** o envio de tags pela sessão do Claude é recusado (403 do proxy) e a criação pelo `gh` foi barrada pela proteção automática (precisa de aprovação do usuário). Criar: `v1.3.1` (commit `2e363b6`), `v1.4.0` (`4404767`), `v1.5.0` (`b481562`), `v1.6.0` e `conversor-v2.1.0` (último commit da `main`); `v1.5.1` e `conversor-v2.0.0` são opcionais. Não criar `conversor-v1.0.0` (versão Python, substituída). Os workflows anexam o HTML e o pacote zip.
 2. **Validar na máquina do usuário (Windows):** instalação do pacote (feita em 11/12/2026, após desativar o Controle Inteligente de Aplicativos), aviso de antivírus/SmartScreen, permissão de rede local no Edge, arrastar arquivo, botão Copiar, árvore e peso com o STEP real do Inventor (C126015-C051001, comparar 5.806,2 kg com o Inventor) nos dois modos.
 3. **Workflow `conversor.yml` verde (11/12/2026, commit `b4e76aa`)**: compila em Release, verifica com dumpbin que não há DLL de depuração nem DLL ausente, testa, instala o pacote num Windows e converte. O `gh` funciona nesta sessão para ler execuções (`gh run list/view/watch`); baixar artifacts e criar releases não (proxy e proteção). Lição: o runner tem Visual Studio, então só a verificação de dependências pega erro de runtime.
 4. **Acesso online do cliente (aguarda liberação; não implementar sem pedido):** hospedar só a malha SATUS (não o STEP), ex.: Cloudflare R2 em link não listado, de preferência em subdomínio da SATUS; falta modo "abrir por link" sem opção de abrir arquivo. Informações necessárias: nome do bucket e endereço público.
-5. **Assinatura digital (prioritária antes de instalar nas outras máquinas):** 11/12/2026, o Controle Inteligente de Aplicativos (Windows 11) bloqueou o conversor sem assinatura; na primeira máquina (perfil `abili`) foi desativado para o teste. Azure Artifact Signing não atende o Brasil (só EUA, Canadá, UE, Reino Unido). Falta o usuário decidir comprar certificado OV de AC; depois, assinar no workflow.
-6. **Possíveis melhorias:** a leitura do STEP (cerca de 10 s no teste) é a etapa mais lenta e roda em um núcleo só.
+5. **Norton:** resolvido em parte na 2.1 (sem temporários). Exclusão da pasta do programa no Norton comum descrita em docs/INSTALACAO.md.
+6. **Assinatura digital (prioritária antes de instalar nas outras máquinas):** 11/12/2026, o Controle Inteligente de Aplicativos (Windows 11) bloqueou o conversor sem assinatura; na primeira máquina (perfil `abili`) foi desativado para o teste. Azure Artifact Signing não atende o Brasil (só EUA, Canadá, UE, Reino Unido). Falta o usuário decidir comprar certificado OV de AC; depois, assinar no workflow.
+7. **Possíveis melhorias:** formato da malha v2 com peça única + posições (memória e transferência em montagens com muitas peças repetidas); a montagem da geometria do STEP é a etapa mais lenta e roda em um núcleo só.
 
 ## Regras do usuário que valem aqui
 

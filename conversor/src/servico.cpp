@@ -15,9 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
-#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -121,19 +119,20 @@ std::string decodificar_url(const std::string& s) {
   return o;
 }
 
-std::string nome_temporario(const std::string& sufixo) {
-  static std::mt19937_64 rng(std::random_device{}());
-  char b[32];
-  std::snprintf(b, sizeof b, "satus_%016llx", static_cast<unsigned long long>(rng()));
-  return b + sufixo;
-}
-
 void atualizar(double fr, const std::string& txt) {
   std::lock_guard<std::mutex> l(estado.m);
   estado.fr = fr;
   estado.txt = txt;
 }
 
+std::string qualidade_valida(const std::string& q) {
+  if (q == "alta" || q == "leve" || q == "muito_leve") return q;
+  if (q == "rapida") return "leve";      // nome usado até a versão 2.0
+  return "normal";
+}
+
+// O STEP vai direto do pedido HTTP para a entrada do motor e a malha volta pela saída dele:
+// nenhum arquivo temporário (o antivírus não reexamina o STEP nem a malha, e nada do cliente fica no disco).
 void converter(const httplib::Request& req, httplib::Response& res, const httplib::ContentReader& leitor,
                const std::string& motor) {
   if (estado.ativo.exchange(true)) {
@@ -144,57 +143,59 @@ void converter(const httplib::Request& req, httplib::Response& res, const httpli
   struct Liberar { ~Liberar() { atualizar(0, ""); estado.ativo = false; } } liberar;
   { std::lock_guard<std::mutex> l(estado.m); estado.inicio = std::chrono::steady_clock::now(); }
   atualizar(0.02, "Recebendo o arquivo…");
+  if (req.get_header_value("Content-Length") == "0") { json(req, res, 400, "{\"erro\":\"Arquivo vazio.\"}"); return; }
 
-  const fs::path tmp = pasta_dados() / "tmp";
-  std::error_code ec;
-  fs::create_directories(tmp, ec);
-  const fs::path entrada = tmp / nome_temporario(".step"), saida = tmp / nome_temporario(".satusmalha");
-  struct Apagar { fs::path p; ~Apagar() { std::error_code e; fs::remove(p, e); } } apagar_entrada{entrada};
-
-  size_t recebido = 0;
-  {
-    std::ofstream f(entrada, std::ios::binary);
-    leitor([&](const char* d, size_t n) { f.write(d, static_cast<std::streamsize>(n)); recebido += n; return static_cast<bool>(f); });
-    if (!f) { json(req, res, 500, "{\"erro\":\"Sem espaço para receber o arquivo.\"}"); return; }
-  }
-  if (recebido == 0) { json(req, res, 400, "{\"erro\":\"Arquivo vazio.\"}"); return; }
-
-  std::string q = req.has_param("qualidade") ? req.get_param_value("qualidade") : "normal";
-  if (q != "rapida" && q != "alta") q = "normal";
+  const std::string q = qualidade_valida(req.has_param("qualidade") ? req.get_param_value("qualidade") : "normal");
   const std::string nome = decodificar_url(req.get_header_value("X-Nome-Arquivo"));
-  info("Convertendo " + (nome.empty() ? std::string("arquivo") : nome) + " (" + std::to_string(recebido / 1048576) +
-       " MB, " + q + ")");
-
   Processo p;
-  if (!p.iniciar(motor, {entrada.u8string(), saida.u8string(), "-q", q})) {
+  if (!p.iniciar(motor, {"-", "-", "-q", q})) {
+    leitor([](const char*, size_t) { return true; });
     erro("Não foi possível iniciar o motor: " + motor);
     json(req, res, 500, "{\"erro\":\"Não foi possível iniciar o motor de conversão. Reinstale o conversor.\"}");
     return;
   }
   { std::lock_guard<std::mutex> l(m_motor); motor_atual = &p; }
-  std::string linha, msg_erro;
+
+  // saída (malha) e saída de erro (progresso) lidas em paralelo enquanto o STEP é enviado
+  std::string malha, msg_erro;
   bool ok = false, invalido = false;
-  while (p.ler_linha(linha)) {
-    if (linha.rfind("P ", 0) == 0) {
-      const size_t e = linha.find(' ', 2);
-      if (e != std::string::npos) atualizar(std::atof(linha.substr(2, e - 2).c_str()), linha.substr(e + 1));
-    } else if (linha.rfind("OK ", 0) == 0) {
-      ok = true;
-    } else if (linha.rfind("ERRO ", 0) == 0 && linha.size() > 7) {
-      invalido = linha[5] == '1';
-      msg_erro = linha.substr(7);
-    } else if (!linha.empty()) {
-      info("motor: " + linha);
+  std::thread t_saida([&] {
+    std::vector<char> b(1 << 20);
+    for (size_t n; (n = p.ler_saida(b.data(), b.size())) > 0;) malha.append(b.data(), n);
+  });
+  std::thread t_erro([&] {
+    std::string linha;
+    while (p.ler_linha_erro(linha)) {
+      if (linha.rfind("P ", 0) == 0) {
+        const size_t e = linha.find(' ', 2);
+        if (e != std::string::npos) atualizar(std::atof(linha.substr(2, e - 2).c_str()), linha.substr(e + 1));
+      } else if (linha.rfind("OK ", 0) == 0) {
+        ok = true;
+      } else if (linha.rfind("ERRO ", 0) == 0 && linha.size() > 7) {
+        invalido = linha[5] == '1';
+        msg_erro = linha.substr(7);
+      } else if (!linha.empty()) {
+        info("motor: " + linha);
+      }
     }
-  }
+  });
+  size_t recebido = 0;
+  bool enviando = true;
+  leitor([&](const char* d, size_t n) {
+    recebido += n;
+    if (enviando) enviando = p.escrever(d, n);   // motor encerrado antes do fim: o resto é descartado
+    return true;
+  });
+  p.fechar_entrada();
+  info("Convertendo " + (nome.empty() ? std::string("arquivo") : nome) + " (" + std::to_string(recebido / 1048576) +
+       " MB, " + q + ")");
+  t_saida.join();
+  t_erro.join();
   const int codigo = p.esperar();
   { std::lock_guard<std::mutex> l(m_motor); motor_atual = nullptr; }
   const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - estado.inicio).count();
 
-  uintmax_t tam = 0;
-  if (ok && codigo == 0) tam = fs::file_size(saida, ec);
-  if (!ok || codigo != 0 || ec || tam == 0) {
-    fs::remove(saida, ec);
+  if (!ok || codigo != 0 || malha.size() < 16 || malha.compare(0, 8, "SATUSMSH") != 0) {
     if (msg_erro.empty()) msg_erro = "O motor de conversão terminou com erro (código " + std::to_string(codigo) + ").";
     (invalido ? aviso : erro)("Falha em " + nome + ": " + msg_erro);
     json(req, res, invalido ? 422 : 500, "{\"erro\":" + json_texto(msg_erro) + "}");
@@ -202,20 +203,10 @@ void converter(const httplib::Request& req, httplib::Response& res, const httpli
   }
   char t[32];
   std::snprintf(t, sizeof t, "%.2f", dt);
-  info("Concluído " + nome + " em " + t + " s, " + std::to_string(tam / 1048576) + " MB de malha");
+  info("Concluído " + nome + " em " + t + " s, " + std::to_string(malha.size() / 1048576) + " MB de malha");
   cors(req, res);
   res.set_header("X-Tempo-Conversao", t);
-  auto arq = std::make_shared<std::ifstream>(saida, std::ios::binary);
-  res.set_content_provider(
-      static_cast<size_t>(tam), "application/octet-stream",
-      [arq](size_t ofs, size_t len, httplib::DataSink& sink) {
-        static thread_local std::vector<char> b(1 << 20);
-        arq->seekg(static_cast<std::streamoff>(ofs));
-        const size_t n = std::min(len, b.size());
-        arq->read(b.data(), static_cast<std::streamsize>(n));
-        return arq->gcount() > 0 && sink.write(b.data(), static_cast<size_t>(arq->gcount()));
-      },
-      [arq, saida](bool) { arq->close(); std::error_code e; fs::remove(saida, e); });
+  res.set_content(std::move(malha), "application/octet-stream");
 }
 
 }  // namespace
@@ -241,9 +232,9 @@ int main(int argc, char** argv) {
                              "satus_motor"
 #endif
                              ).u8string();
-  // restos de conversões interrompidas
+  // pasta de temporários das versões até a 2.0 (hoje não se grava mais nada em disco)
   std::error_code ec;
-  for (auto& e : fs::directory_iterator(pasta_dados() / "tmp", ec)) fs::remove(e.path(), ec);
+  fs::remove_all(pasta_dados() / "tmp", ec);
 
   httplib::Server svr;
   svr.set_payload_max_length(TAMANHO_MAXIMO);

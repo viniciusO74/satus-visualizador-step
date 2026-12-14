@@ -6,7 +6,9 @@ Quando o [SATUS Conversor STEP](../conversor/) está ativo na máquina, os STEP 
 
 ## O que faz
 
-- Estrutura da montagem em árvore com todos os níveis de subconjuntos (como no CAD), com pesquisa por nome, recolher e expandir tudo, mostrar, ocultar e isolar.
+- Estrutura da montagem em árvore com todos os níveis de subconjuntos (como no CAD), com pesquisa
+- Precisão da malha automática pelo tamanho do arquivo (Normal, Leve, Muito leve) e botão "Refinar malha"
+- Desenho agrupado: montagens com dezenas de milhares de corpos giram e dão zoom sem travar por nome, recolher e expandir tudo, mostrar, ocultar e isolar.
 - Vistas padrão, enquadrar, ortogonal ou perspectiva, arestas, transparência, eixo vertical Y ou Z, tema claro e escuro.
 - **Corpo**: volume, peso, área de superfície, centro de gravidade e caixa envolvente, do modelo inteiro ou da seleção.
 - **Distância**: entre vértices, pontos médios, centros de círculo e faces planas (perpendicular).

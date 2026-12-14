@@ -2,6 +2,24 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/); versionamento semântico, separado para o visualizador (`vX.Y.Z`) e o conversor (`conversor-vX.Y.Z`).
 
+## Visualizador 1.6.0 (14/12/2026)
+
+- **Desenho agrupado:** todos os corpos num só objeto (BatchedMesh) e todas as arestas num só traço. O número de pedidos de desenho por quadro passa de cerca de 5.700 (2.864 corpos) para 11, o que deixa o giro e o zoom fluidos em montagens grandes. Seleção, destaque, ocultar e isolar continuam por corpo.
+- Em modelos pesados (mais de 1,5 milhão de triângulos ou 3.000 corpos), durante o giro, o zoom e o deslocamento, as arestas somem e a resolução cai; ao parar, voltam.
+- **Precisão da malha em níveis:** Automática (padrão: Normal até 30 MB, Leve até 150 MB e Muito leve acima), Alta, Normal, Leve e Muito leve. O botão **"Refinar malha"** reabre o arquivo um nível acima.
+- Sem o conversor, nos níveis Leve e Muito leve, o painel avisa que o peso é aproximado (erro de volume de até 2,7% e 7,3%).
+- Arestas de cada corpo devolvidas num só bloco de memória: no layout de 9.639 corpos, a etapa do navegador caiu de 90 s para 14 s.
+- Limite para leitura de materiais no navegador elevado de 250 MB para 700 MB.
+
+## Conversor 2.1.0 (14/12/2026)
+
+- **Sem arquivos temporários:** o STEP vai do visualizador direto para o motor, e a malha volta da mesma forma. O antivírus deixa de reexaminar esses arquivos, e nada do cliente fica gravado no disco.
+- Extração cerca de 3 a 10 vezes mais rápida: a cor por face passou a vir de uma tabela montada uma vez por peça (antes, uma consulta de 0,5 ms por face), e a área do corpo é a soma das faces, sem integrar duas vezes. No arquivo de 69 MB, a extração caiu de 18,8 s para 6 s; no layout de 195 MB, a conversão foi de 285 s (versão 2.0, máquina do usuário) para 99 s (ambiente de teste com 2 núcleos).
+- Níveis de precisão `alta`, `normal`, `leve` e `muito_leve` (o nome `rapida` continua aceito como `leve`).
+- Peças sem nome de produto (gravadas como "COMPOUND", "SOLID" etc.) recebem o nome do conjunto pai: aparecem legíveis na árvore e podem receber o material.
+- Cores gravadas no sólido inteiro passam a ser lidas (antes se perdiam); quando todas as faces têm a mesma cor, ela vira a cor do corpo.
+- O progresso do motor vai para a saída de erro; `satus_motor - -` lê o STEP da entrada padrão e grava a malha na saída padrão.
+
 ## Visualizador 1.5.1 (11/12/2026)
 
 - Texto "Sobre" atualizado para o conversor 2.0 (tempos e componentes). Sem mudança de funcionamento.

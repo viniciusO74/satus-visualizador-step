@@ -10,7 +10,7 @@ if(NOT DEFINED CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "")
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Tipo de compilação" FORCE)
 endif()
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")   # runtime de distribuição (/MD), nunca o de depuração
-project(satus_conversor VERSION 2.0.0 LANGUAGES CXX)
+project(satus_conversor VERSION 2.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

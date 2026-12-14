@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <functional>
 #include <mutex>
 #include <sstream>
@@ -41,6 +42,8 @@
 #include <TopAbs.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <NCollection_DataMap.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
@@ -62,11 +65,19 @@ using Rotulos = NCollection_Sequence<TDF_Label>;
 double segundos(Relogio::time_point a) { return std::chrono::duration<double>(Relogio::now() - a).count(); }
 
 // mesmos parâmetros do visualizador (src/core.js, QUALIDADES): deflexão linear relativa à diagonal do modelo
-struct Qualidade { double linear, angular; };
+// Níveis: alta, normal, leve ("rapida" nas versões anteriores) e muito_leve (modelos muito grandes).
+struct Qualidade { const char* nome; double linear, angular; };
 Qualidade qualidade_de(const std::string& q) {
-  if (q == "rapida") return {0.001, 0.5};
-  if (q == "alta") return {0.00005, 0.05};
-  return {0.0002, 0.1};
+  if (q == "leve" || q == "rapida") return {"leve", 0.001, 0.5};
+  if (q == "muito_leve") return {"muito_leve", 0.003, 0.9};
+  if (q == "alta") return {"alta", 0.00005, 0.05};
+  return {"normal", 0.0002, 0.1};
+}
+
+// nomes que o STEP dá a formas sem produto (ex.: peça de fornecedor gravada como um bloco único)
+bool nome_generico(const std::string& n) {
+  return n.empty() || n == "COMPOUND" || n == "SOLID" || n == "SHELL" || n == "FACE" || n == "SHAPE" ||
+         n.rfind("=>[", 0) == 0;
 }
 
 struct Cor { bool tem = false; double rgb[3] = {0, 0, 0}; };
@@ -81,6 +92,7 @@ struct CorpoP {
   std::vector<FaceP> faces;
   double volume = 0, area = 0, cg[3] = {0, 0, 0};
   bool solido = false;
+  Cor cor;                       // cor única de todas as faces (gravada no sólido), quando houver
 };
 
 struct Prototipo { std::vector<CorpoP> corpos; };
@@ -116,12 +128,23 @@ Cor cor_label(const TDF_Label& lab) {
   return r;
 }
 
-Cor cor_forma(const Handle(XCAFDoc_ColorTool)& ct, const TopoDS_Shape& s) {
-  Cor r;
-  Quantity_Color c;
-  for (auto t : {XCAFDoc_ColorSurf, XCAFDoc_ColorGen, XCAFDoc_ColorCurv})
-    if (ct->GetColor(s, t, c)) { para_cor(c, r); break; }
-  return r;
+// Cores por face de uma peça, a partir dos rótulos de subformas (uma consulta por subforma, não por face:
+// consultar o documento face a face custava cerca de 0,5 ms por face).
+using MapaCores = NCollection_DataMap<TopoDS_Shape, Cor, TopTools_ShapeMapHasher>;
+MapaCores cores_das_faces(const Rotulos& sub) {
+  MapaCores mapa;
+  for (int passo = 0; passo < 2; passo++)       // 1o: cascas e sólidos; 2o: faces (a cor da face prevalece)
+    for (int i = 1; i <= sub.Length(); i++) {
+      const TopoDS_Shape s = XCAFDoc_ShapeTool::GetShape(sub.Value(i));
+      if (s.IsNull() || (s.ShapeType() == TopAbs_FACE) != (passo == 1)) continue;
+      const Cor c = cor_label(sub.Value(i));
+      if (!c.tem) continue;
+      for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) {
+        if (mapa.IsBound(e.Current())) mapa.UnBind(e.Current());
+        mapa.Bind(e.Current(), c);
+      }
+    }
+  return mapa;
 }
 
 double diagonal(const TopoDS_Shape& s) {
@@ -151,6 +174,10 @@ void extrair(CorpoP& c) {
   for (TopExp_Explorer e(c.forma, TopAbs_FACE); e.More(); e.Next(), k++) {
     const TopoDS_Face& face = TopoDS::Face(e.Current());
     TopLoc_Location loc;
+    GProp_GProps g;
+    BRepGProp::SurfaceProperties(face, g);
+    const double area_face = g.Mass();
+    c.area += area_face;                                       // área do corpo = soma das faces (sem integrar duas vezes)
     const Handle(Poly_Triangulation)& tri = BRep_Tool::Triangulation(face, loc);
     if (tri.IsNull() || tri->NbTriangles() == 0) continue;   // face degenerada: fica fora, como no navegador
     const bool mover = !loc.IsIdentity();
@@ -171,15 +198,10 @@ void extrair(CorpoP& c) {
     FaceP f;
     f.ini = nt; f.fim = nt + ntf - 1;
     if (k < c.cores_face.size()) f.cor = c.cores_face[k];
-    GProp_GProps g;
-    BRepGProp::SurfaceProperties(face, g);
-    f.area = g.Mass();
+    f.area = area_face;
     c.faces.push_back(f);
     nv += nn; nt += ntf;
   }
-  GProp_GProps gs;
-  BRepGProp::SurfaceProperties(c.forma, gs);
-  c.area = gs.Mass();
   c.solido = c.forma.ShapeType() == TopAbs_SOLID;
   if (c.solido) {
     GProp_GProps gv;
@@ -226,7 +248,7 @@ void json_no(std::string& o, const No& n) {
   o += "]}";
 }
 
-void escrever_u32(std::ofstream& f, uint32_t v) {
+void escrever_u32(std::ostream& f, uint32_t v) {
   unsigned char b[4] = {static_cast<unsigned char>(v), static_cast<unsigned char>(v >> 8),
                         static_cast<unsigned char>(v >> 16), static_cast<unsigned char>(v >> 24)};
   f.write(reinterpret_cast<const char*>(b), 4);
@@ -240,7 +262,7 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
   Resumo resumo;
   const auto t0 = Relogio::now();
   const Qualidade q = qualidade_de(qualidade);
-  const std::string nome_q = (qualidade == "rapida" || qualidade == "alta") ? qualidade : "normal";
+  const std::string nome_q = q.nome;
 
   // mensagens internas do OpenCASCADE não vão para a saída (que é usada para o progresso)
   Message::DefaultMessenger()->RemovePrinters(STANDARD_TYPE(Message_Printer));
@@ -257,7 +279,9 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
   leitor.SetColorMode(true);
   leitor.SetLayerMode(false);
   leitor.SetPropsMode(false);
-  if (leitor.ReadFile(entrada.c_str()) != IFSelect_RetDone)
+  // "-" = STEP pela entrada padrão (o serviço envia direto, sem gravar arquivo temporário)
+  const IFSelect_ReturnStatus lido = entrada == "-" ? leitor.ReadStream("entrada.step", std::cin) : leitor.ReadFile(entrada.c_str());
+  if (lido != IFSelect_RetDone)
     throw ErroConversao("O arquivo não pôde ser lido. Verifique se é um STEP válido.", true);
   resumo.tempos["leitura"] = segundos(t0);
   avisar(0.25, "Montando a geometria…");
@@ -266,7 +290,6 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
   resumo.tempos["transferencia"] = segundos(t1);
 
   Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
-  Handle(XCAFDoc_ColorTool) ct = XCAFDoc_DocumentTool::ColorTool(doc->Main());
   Rotulos livres;
   st->GetFreeShapes(livres);
   if (livres.IsEmpty()) throw ErroConversao("O arquivo não tem geometria.", true);
@@ -313,11 +336,20 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
   for (size_t k = 0; k < pecas.size(); k++) {
     Rotulos sub;
     const bool cor_face = XCAFDoc_ShapeTool::GetSubShapes(pecas[k].first, sub) && !sub.IsEmpty();
+    const MapaCores mapa = cor_face ? cores_das_faces(sub) : MapaCores();
     for (auto& forma : corpos_da_peca(pecas[k].second)) {
       CorpoP c;
       c.forma = forma;
       if (cor_face)
-        for (TopExp_Explorer e(forma, TopAbs_FACE); e.More(); e.Next()) c.cores_face.push_back(cor_forma(ct, e.Current()));
+        for (TopExp_Explorer e(forma, TopAbs_FACE); e.More(); e.Next()) {
+          const Cor* cf = mapa.Seek(e.Current());
+          c.cores_face.push_back(cf ? *cf : Cor());
+        }
+        // todas as faces com a mesma cor: vira a cor do corpo (sem cor por face, mais leve no visor)
+        bool unica = !c.cores_face.empty() && c.cores_face[0].tem;
+        for (const Cor& x : c.cores_face)
+          unica = unica && x.tem && x.rgb[0] == c.cores_face[0].rgb[0] && x.rgb[1] == c.cores_face[0].rgb[1] && x.rgb[2] == c.cores_face[0].rgb[2];
+        if (unica) { c.cor = c.cores_face[0]; c.cores_face.clear(); }
       protos[k].corpos.push_back(std::move(c));
     }
   }
@@ -343,10 +375,11 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
   /* 4) árvore completa e instâncias posicionadas */
   const auto t4 = Relogio::now();
   std::vector<Instancia> inst;
-  std::function<bool(const TDF_Label&, const gp_Trsf&, const Cor&, int, No&)> no =
-      [&](const TDF_Label& lab, const gp_Trsf& m, const Cor& herdada, int nivel, No& out) -> bool {
+  std::function<bool(const TDF_Label&, const gp_Trsf&, const Cor&, int, const std::string&, No&)> no =
+      [&](const TDF_Label& lab, const gp_Trsf& m, const Cor& herdada, int nivel, const std::string& pai, No& out) -> bool {
     if (nivel > 60) return false;
     out.nome = nome_de(lab);
+    if (nome_generico(out.nome) && !pai.empty()) out.nome = pai;   // usa o nome do conjunto (material e árvore legíveis)
     Cor cor = cor_label(lab);
     if (!cor.tem) cor = herdada;
     if (XCAFDoc_ShapeTool::IsAssembly(lab)) {
@@ -359,7 +392,7 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
         const gp_Trsf mc = m.Multiplied(XCAFDoc_ShapeTool::GetLocation(comp).Transformation());
         Cor cc = cor_label(comp);
         No f;
-        if (no(ref, mc, cc.tem ? cc : cor, nivel + 1, f)) out.filhos.push_back(std::move(f));
+        if (no(ref, mc, cc.tem ? cc : cor, nivel + 1, out.nome, f)) out.filhos.push_back(std::move(f));
       }
       return !out.filhos.empty();
     }
@@ -369,14 +402,14 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
     for (size_t k = 0; k < p.corpos.size(); k++) {
       if (p.corpos[k].idx.empty()) continue;
       out.malhas.push_back(static_cast<int>(inst.size()));
-      inst.push_back({it->second, static_cast<int>(k), m, out.nome, cor});
+      inst.push_back({it->second, static_cast<int>(k), m, out.nome, p.corpos[k].cor.tem ? p.corpos[k].cor : cor});
     }
     return !out.malhas.empty();
   };
   No raiz;
   for (int i = 1; i <= livres.Length(); i++) {
     No f;
-    if (no(livres.Value(i), gp_Trsf(), Cor(), 0, f)) raiz.filhos.push_back(std::move(f));
+    if (no(livres.Value(i), gp_Trsf(), Cor(), 0, std::string(), f)) raiz.filhos.push_back(std::move(f));
   }
   if (inst.empty()) throw ErroConversao("O arquivo não tem sólidos nem superfícies para mostrar.", true);
   resumo.tempos["montagem"] = segundos(t4);
@@ -431,8 +464,13 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
   js += "}}";
   while (js.size() % 4) js += ' ';
 
-  std::ofstream f(fs::u8path(saida), std::ios::binary | std::ios::trunc);
-  if (!f) throw ErroConversao("Não foi possível gravar a malha convertida.", false);
+  // "-" = malha pela saída padrão (o serviço lê direto, sem arquivo temporário)
+  std::ofstream arquivo;
+  if (saida != "-") {
+    arquivo.open(fs::u8path(saida), std::ios::binary | std::ios::trunc);
+    if (!arquivo) throw ErroConversao("Não foi possível gravar a malha convertida.", false);
+  }
+  std::ostream& f = saida == "-" ? std::cout : static_cast<std::ostream&>(arquivo);
   f.write("SATUSMSH", 8);
   escrever_u32(f, SATUS_FORMATO_MALHA);
   escrever_u32(f, static_cast<uint32_t>(js.size()));
@@ -456,8 +494,9 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
     f.write(reinterpret_cast<const char*>(u.data()), static_cast<std::streamsize>(u.size() * 4));
     for (const FaceP& fp : c.faces) f.write(reinterpret_cast<const char*>(&fp.area), 8);
   }
-  f.close();
-  if (!f) throw ErroConversao("Falha ao gravar a malha convertida (disco cheio?).", false);
+  f.flush();
+  if (arquivo.is_open()) arquivo.close();
+  if (!f || (saida != "-" && arquivo.fail())) throw ErroConversao("Falha ao gravar a malha convertida (disco cheio?).", false);
   resumo.tempos["gravacao"] = segundos(t5);
   resumo.tempos["total"] = segundos(t0);
   resumo.corpos = inst.size();

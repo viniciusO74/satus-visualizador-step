@@ -1,6 +1,7 @@
-// Execução do motor como processo filho, lendo a saída linha a linha.
+// Execução do motor como processo filho, com entrada, saída e saída de erro separadas (sem arquivos temporários).
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -11,11 +12,14 @@ class Processo {
  public:
   Processo();
   ~Processo();
-  // executavel e argumentos em UTF-8; saída padrão e de erro chegam juntas em ler_linha
+  // executavel e argumentos em UTF-8
   bool iniciar(const std::string& executavel, const std::vector<std::string>& args);
-  bool ler_linha(std::string& linha);   // false no fim da saída
-  int esperar();                        // código de saída
-  void encerrar();                      // força o término (ex.: ao sair do programa)
+  bool escrever(const char* dados, size_t n);   // na entrada padrão do filho
+  void fechar_entrada();                        // fim dos dados de entrada
+  size_t ler_saida(char* b, size_t n);          // da saída padrão do filho; 0 no fim
+  bool ler_linha_erro(std::string& linha);      // da saída de erro do filho; false no fim
+  int esperar();                                // código de saída
+  void encerrar();                              // força o término (ex.: ao sair do programa)
 
  private:
   struct Impl;

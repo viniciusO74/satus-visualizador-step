@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 globalThis.occtimportjs = require('occt-import-js');
 require('../src/core.js');
 const exato = JSON.parse(fs.readFileSync(path.join(__dirname, 'exato.json')));
-const LIM = { rapida: 3.0, normal: 0.25, alta: 0.06 };   // erro máximo de volume, em %
+const LIM = { muito_leve: 8.0, leve: 3.0, normal: 0.25, alta: 0.06 };   // erro máximo de volume, em % (muito_leve: só medido, ver ERRO_NIVEL_NAVEGADOR em app.js)
 (async () => {
   for (const q of Object.keys(LIM)) {
     const r = await SATUS_STEP.processar(new Uint8Array(fs.readFileSync(path.join(__dirname, 'teste_montagem.step'))), 'teste.step', q, null, null);
@@ -38,12 +38,12 @@ const LIM = { rapida: 3.0, normal: 0.25, alta: 0.06 };   // erro máximo de volu
   assert.ok(lm.porNome.get('P-003').deduzida && Math.round(lm.porNome.get('P-003').dens) === 2710);
   console.log('ok  materiais: densidades por peça, unidades SI, polegada-libra e dedução');
   // árvore com subconjuntos em vários níveis (a biblioteca entrega achatado abaixo do primeiro nível)
-  const rh = await SATUS_STEP.processar(new Uint8Array(fs.readFileSync(path.join(__dirname, 'teste_hierarquia.step'))), 'hierarquia.step', 'rapida', null, null);
+  const rh = await SATUS_STEP.processar(new Uint8Array(fs.readFileSync(path.join(__dirname, 'teste_hierarquia.step'))), 'hierarquia.step', 'leve', null, null);
   const desenho = (n) => (n.name || '?') + ((n.meshes || []).length ? '[' + n.meshes.join(',') + ']' : '') + ((n.children || []).length ? '(' + n.children.map(desenho).join(' ') + ')' : '');
   assert.strictEqual(desenho(rh.raiz), '?(MONTAGEM_N(PECA_RAIZ[0] CONJ_A(PECA_A1[1] CONJ_B(PECA_B1[2] PECA_B2[3] PECA_B2[4] CONJ_C(PECA_C1[5]))) CONJ_B(PECA_B1[6] PECA_B2[7] PECA_B2[8] CONJ_C(PECA_C1[9]))))', 'hierarquia refeita');
   rh.malhas.forEach((m, i) => assert.ok(m.fechado && m.volume > 0, 'corpo ' + i));
   // a montagem com um só nível de subconjunto continua como veio
-  const r1 = await SATUS_STEP.processar(new Uint8Array(fs.readFileSync(path.join(__dirname, 'teste_montagem.step'))), 'teste.step', 'rapida', null, null);
+  const r1 = await SATUS_STEP.processar(new Uint8Array(fs.readFileSync(path.join(__dirname, 'teste_montagem.step'))), 'teste.step', 'leve', null, null);
   assert.strictEqual(desenho(r1.raiz), '?(MONTAGEM_TESTE(CHAPA_FUROS[0] DUTO_D2500[1] BLOCO[2] BLOCO[3] SUBCONJUNTO_A[4,5]))', 'montagem de um nível');
   console.log('ok  árvore: subconjuntos em vários níveis e instâncias repetidas');
 })().catch((e) => { console.error('FALHOU:', e.message); process.exit(1); });

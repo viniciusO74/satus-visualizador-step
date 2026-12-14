@@ -55,8 +55,8 @@ def converter(nome, qualidade='normal'):
     with tempfile.TemporaryDirectory() as d:
         saida = Path(d) / 'saida.satusmalha'
         r = subprocess.run([str(MOTOR), str(AMOSTRAS / nome), str(saida), '-q', qualidade], capture_output=True, text=True, encoding='utf-8')
-        assert r.returncode == 0, r.stdout + r.stderr
-        assert r.stdout.strip().splitlines()[-1].startswith('OK '), r.stdout
+        assert r.returncode == 0, r.stderr
+        assert r.stderr.strip().splitlines()[-1].startswith('OK '), r.stderr
         return ler_malha(saida.read_bytes())
 
 
@@ -99,13 +99,34 @@ class TestMotor(unittest.TestCase):
         # posição da 2a instância do BLOCO: CG transladado 500 mm em Y
         self.assertAlmostEqual(self.montagem['malhas'][3]['exato']['cg'][1], 600.0, delta=1e-6)
 
+    def test_entrada_e_saida_padrao(self):
+        """Modo usado pelo serviço: STEP pela entrada, malha pela saída, sem arquivos."""
+        dados = (AMOSTRAS / 'teste_montagem.step').read_bytes()
+        r = subprocess.run([str(MOTOR), '-', '-', '-q', 'normal'], input=dados, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cab = ler_malha(r.stdout)
+        cab.pop('tempos'); ref = dict(self.montagem); ref.pop('tempos')
+        self.assertEqual(json.dumps(cab['raiz']), json.dumps(ref['raiz']))
+        self.assertEqual([m['exato'] for m in cab['malhas']], [m['exato'] for m in ref['malhas']])
+
+    def test_niveis_de_precisao(self):
+        tri = {q: sum(len(m['idx']) // 3 for m in converter('teste_montagem.step', q)['malhas'])
+               for q in ('alta', 'normal', 'leve', 'muito_leve')}
+        self.assertGreater(tri['alta'], tri['normal'])
+        self.assertGreater(tri['normal'], tri['leve'])
+        self.assertGreater(tri['leve'], tri['muito_leve'])
+        self.assertEqual(converter('teste_montagem.step', 'rapida')['qualidade'], 'leve')   # nome antigo aceito
+        # medidas exatas não dependem da precisão da malha
+        a, b = converter('teste_montagem.step', 'muito_leve'), self.montagem
+        self.assertEqual([m['exato'] for m in a['malhas']], [m['exato'] for m in b['malhas']])
+
     def test_arquivo_invalido(self):
         with tempfile.TemporaryDirectory() as d:
             ruim = Path(d) / 'ruim.step'
             ruim.write_text('isto nao e um step')
             r = subprocess.run([str(MOTOR), str(ruim), str(Path(d) / 's.satusmalha')], capture_output=True, text=True, encoding='utf-8')
             self.assertEqual(r.returncode, 2)
-            self.assertTrue(r.stdout.strip().splitlines()[-1].startswith('ERRO 1 '), r.stdout)
+            self.assertTrue(r.stderr.strip().splitlines()[-1].startswith('ERRO 1 '), r.stderr)
 
 
 class TestServico(unittest.TestCase):
@@ -145,7 +166,7 @@ class TestServico(unittest.TestCase):
         self.assertEqual(c.exception.code, 403)
 
     def test_converter(self):
-        r = self.pedir('/converter?qualidade=rapida', (AMOSTRAS / 'teste_hierarquia.step').read_bytes())
+        r = self.pedir('/converter?qualidade=leve', (AMOSTRAS / 'teste_hierarquia.step').read_bytes())
         self.assertEqual(r.headers['Access-Control-Allow-Origin'], 'null')
         self.assertEqual(len(ler_malha(r.read())['malhas']), 10)
 

@@ -110,6 +110,8 @@
   input:focus-visible,select:focus-visible{outline:2px solid var(--verde);outline-offset:1px}
   .nota{font-size:13.33px;line-height:18px;color:var(--suave);margin:0 0 12px}
   .conv{margin:8px 0 0;display:flex;gap:6px;align-items:baseline}
+  .acao.refinar{display:block;margin:8px 0 0}
+  .acao.refinar.oculto{display:none}
   .conv::before{content:'';flex:0 0 8px;height:8px;border-radius:50%;background:var(--suave);opacity:.6}
   .conv.ativo::before{background:var(--verde);opacity:1}
   .vazio{color:var(--suave);margin:0}
@@ -189,7 +191,8 @@
     <button class="b prim larga" id="bt-abrir">Abrir arquivo</button>
     <input type="file" id="arq" class="oculto" accept=".step,.stp,.iges,.igs,.brep,.brp">
     <div class="lin"><label for="qualidade">Precisão da malha</label>
-      <select id="qualidade"><option value="rapida">Rápida</option><option value="normal">Normal</option><option value="alta">Alta</option></select></div>
+      <select id="qualidade" title="Automática: Normal até 30 MB, Leve até 150 MB e Muito leve acima disso"><option value="auto">Automática</option><option value="alta">Alta</option><option value="normal">Normal</option><option value="leve">Leve</option><option value="muito_leve">Muito leve</option></select></div>
+    <button id="bt-refinar" class="acao refinar oculto" type="button"></button>
     <p id="conv-estado" class="nota conv" role="status"></p>
   </div>
   <div class="lat-arv">
@@ -267,6 +270,7 @@
     <h3>Como os valores são calculados</h3>
     <ul>
       <li>Com o SATUS Conversor STEP ativo nesta máquina (indicação abaixo de "Precisão da malha"), o arquivo é lido pelo OpenCASCADE instalado, com vários núcleos: abre bem mais rápido e volume, área de superfície, área de cada face e centro de gravidade vêm exatos do kernel CAD. O arquivo vai só ao conversor deste computador (endereço 127.0.0.1); nada sai da máquina.</li>
+      <li>Precisão da malha: "Automática" usa Normal até 30 MB, Leve até 150 MB e Muito leve acima disso, para o modelo girar e dar zoom sem travar. Com o conversor, peso, volume, área e centro de gravidade continuam exatos em qualquer nível; sem ele, nos níveis Leve e Muito leve o peso é aproximado (erro de até 2,7% e 7,3%). "Refinar malha" reabre o arquivo um nível acima.</li>
       <li>Sem o conversor, o arquivo é lido aqui no navegador e convertido em uma malha de triângulos; volume, área e centro de gravidade saem dessa malha, não da geometria exata do CAD.</li>
       <li>Faces planas, arestas retas, raios e diâmetros de círculos e arcos são exatos.</li>
       <li>Na leitura pelo navegador, superfícies curvas têm erro que depende da precisão da malha. Erro de volume medido contra o kernel CAD exato: em peças de teste (duto cilíndrico, cone e esfera), Rápida até 2,7%, Normal até 0,2% e Alta até 0,05%; em duto de chapa Ø 2500, 0,04% na Normal; em seis arquivos STEP de referência (CAx-IF), de 0,001% a 0,07% na Normal.</li>

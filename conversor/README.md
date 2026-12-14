@@ -2,13 +2,14 @@
 
 Programa para Windows que roda em segundo plano, com o ícone SATUS perto do relógio. Converte STEP em malha para o [visualizador](../visualizador/), com OpenCASCADE nativo em vários núcleos. Escrito em C++.
 
-- **Rapidez:** no teste com 41 MB e 1.000 peças, abriu em 23 s, contra 87 s só no navegador.
+- **Rapidez:** um layout real de 216 MB com 30.185 corpos converte em cerca de 111 s (ambiente de teste com 2 núcleos); no teste com 41 MB e 1.000 peças, abriu em 23 s, contra 87 s só no navegador.
 - **Medidas exatas:** volume, área, área de cada face e centro de gravidade vêm do kernel CAD.
 - **Árvore completa:** todos os níveis de subconjuntos, com nomes e cores.
 - **Leve:**
   - cerca de 50 MB instalados;
   - parado, o serviço usa cerca de 13 MB de memória;
-  - a conversão roda num processo separado (`satus_motor`), que devolve toda a memória ao terminar.
+  - a conversão roda num processo separado (`satus_motor`), que devolve toda a memória ao terminar;
+  - nada é gravado em disco durante a conversão.
 - **Seguro:** atende só o próprio computador (`127.0.0.1:47812`) e só o visualizador; nenhum arquivo sai da máquina.
 
 Instalação: [docs/INSTALACAO.md](../docs/INSTALACAO.md). Funcionamento: [docs/ARQUITETURA.md](../docs/ARQUITETURA.md). Formato de saída: [docs/FORMATO_MALHA.md](../docs/FORMATO_MALHA.md). Compilação: [docs/DESENVOLVIMENTO.md](../docs/DESENVOLVIMENTO.md).
@@ -18,7 +19,7 @@ Instalação: [docs/INSTALACAO.md](../docs/INSTALACAO.md). Funcionamento: [docs/
 | Arquivo | Função |
 |---|---|
 | `SATUS_Conversor_STEP.exe` | Serviço com ícone na bandeja: `[--porta N] [--sem-bandeja] [--console]`. Não carrega o OpenCASCADE. |
-| `satus_motor.exe` | Conversão de um arquivo: `satus_motor ENTRADA.step [SAIDA.satusmalha] [-q rapida\|normal\|alta]`. Também serve para uso direto no prompt de comando. |
+| `satus_motor.exe` | Conversão de um arquivo: `satus_motor ENTRADA.step [SAIDA.satusmalha] [-q alta\|normal\|leve\|muito_leve]`. Com `satus_motor - -`, lê o STEP da entrada padrão e grava a malha na saída padrão (modo usado pelo serviço, sem arquivos temporários). O progresso vai para a saída de erro. Também serve para uso direto no prompt de comando. |
 
 ## Estrutura
 

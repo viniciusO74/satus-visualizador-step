@@ -5,7 +5,9 @@
   'use strict';
 
   var QUALIDADES = {
-    rapida: { linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.001, angularDeflection: 0.5 },
+    muito_leve: { linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.003, angularDeflection: 0.9 },
+    leve: { linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.001, angularDeflection: 0.5 },
+    rapida: { linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.001, angularDeflection: 0.5 },   // nome antigo de "leve"
     normal: { linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.0002, angularDeflection: 0.1 },
     alta: { linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.00005, angularDeflection: 0.05 }
   };
@@ -299,11 +301,17 @@
     }
     if (extra) { fIni[nF] = 0; fFim[nF] = 0; }
     var nor = m.attributes.normal && m.attributes.normal.array && m.attributes.normal.array.length === P.length ? Float32Array.from(m.attributes.normal.array) : null;
+    // pontos de todas as cadeias num só bloco de memória (cada cadeia vê um trecho dele): ao devolver o resultado
+    // à página, um bloco por corpo é transferido, e não um por aresta (centenas de milhares travavam o navegador)
+    var totPts = 0;
+    for (i = 0; i < cadeias.length; i++) totPts += cadeias[i].pts.length;
+    var cadPts = new Float64Array(totPts);
+    for (i = 0, k = 0; i < cadeias.length; i++) { cadPts.set(cadeias[i].pts, k); cadeias[i].pts = cadPts.subarray(k, k + cadeias[i].pts.length); k += cadeias[i].pts.length; }
     return {
       nome: m.name || '', cor: m.color || null,
       pos: Float32Array.from(P), nor: nor, idx: I, triFace: triFace,
       fIni: fIni, fFim: fFim, fArea: fArea, fNor: fNor, fPt: fPt, fPlana: fPlana, fPer: fPer, fCor: temCorFace ? fCor : null,
-      linhas: linhas, cadeias: cadeias,
+      linhas: linhas, cadeias: cadeias, cadPts: cadPts,
       volume: fechado ? vol : 0, area: area, cg: cg, fechado: fechado, min: mn, max: mx, nTri: nT, nFaces: nF
     };
   }
@@ -311,8 +319,7 @@
   function transferiveis(r) {
     var l = [];
     r.malhas.forEach(function (m) {
-      ['pos', 'nor', 'idx', 'triFace', 'fIni', 'fFim', 'fArea', 'fNor', 'fPt', 'fPlana', 'fPer', 'fCor', 'linhas'].forEach(function (k) { if (m[k]) l.push(m[k].buffer); });
-      m.cadeias.forEach(function (c) { l.push(c.pts.buffer); });
+      ['pos', 'nor', 'idx', 'triFace', 'fIni', 'fFim', 'fArea', 'fNor', 'fPt', 'fPlana', 'fPer', 'fCor', 'linhas', 'cadPts'].forEach(function (k) { if (m[k]) l.push(m[k].buffer); });
     });
     return l;
   }
@@ -434,7 +441,7 @@
 
   function lerMateriais(bytes, base) {
     var saida = { porNome: new Map(), nPecas: 0, conflitos: 0, deduzidas: 0, motivo: '', seq: null, ehProduto: function () { return false; } };
-    if (bytes.length > 250e6) { saida.motivo = 'grande'; return saida; }
+    if (bytes.length > 700e6) { saida.motivo = 'grande'; return saida; }
     var txt = base && base.txt || new TextDecoder('latin1').decode(bytes);
     if (!/'material property'/i.test(txt)) return saida;
     // propriedades de material por definição de produto
@@ -541,7 +548,7 @@
     if (ext === 'step' || ext === 'stp') {
       progresso && progresso('Lendo estrutura, materiais e densidades…', 0.38);
       try {
-        if (bytes.length <= 250e6) {
+        if (bytes.length <= 700e6) {
           var txt = new TextDecoder('latin1').decode(bytes), P = lerProdutos(txt);
           base = { txt: txt, P: P, est: lerEstrutura(txt, P) };
         }

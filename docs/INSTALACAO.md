@@ -65,18 +65,19 @@ Para atualizar, rode o `instalar.cmd` da versão nova: ele fecha o conversor, su
 | Edge ou Chrome pede permissão para "acessar dispositivos da rede local" | Proteção do navegador para páginas que falam com `127.0.0.1` | Clicar em **Permitir**. Para todas as máquinas: política `LocalNetworkAccessAllowedForUrls` com `file://*` (Edge e Chrome, por GPO ou Intune). |
 | Visualizador mostra "Conversor local não encontrado" | Conversor fechado ou não iniciado | Menu Iniciar > SATUS > SATUS Conversor STEP. Se não abrir, ver o log. |
 | Log: "Porta 47812 ocupada" | Outra cópia aberta ou outro programa na porta | Fechar pelo ícone (Sair) e abrir de novo; ver `netstat -ano \| findstr 47812`. |
+| Norton (ou outro antivírus) atrasa cada abertura | O antivírus examina `satus_motor.exe` e as DLLs a cada conversão, porque são programas novos e sem assinatura. Desde a versão 2.1 não há mais arquivos temporários para examinar. | No Norton comum, em cada máquina: Configurações > Antivírus > Verificações e riscos > Exclusões / Riscos baixos > incluir a pasta `%LOCALAPPDATA%\Programs\SATUS\ConversorSTEP` nos itens excluídos das verificações e do Auto-Protect/SONAR. Os nomes dos menus variam conforme a versão. A assinatura digital reduz o problema de forma definitiva. |
 | Arquivo abre, mas "leitura no navegador" | Conversor ocupado com outro arquivo, ou erro na conversão | Ver o aviso na tela e o log. O visualizador volta sozinho para a leitura no navegador. |
 | Conversão manual, para diagnóstico | | No prompt: `"%LOCALAPPDATA%\Programs\SATUS\ConversorSTEP\satus_motor.exe" arquivo.step` (mostra as etapas e os tempos). |
 
 ## Requisitos
 
 - Windows 10 ou 11, 64 bits.
-- Cerca de 60 MB livres em disco, mais espaço temporário em `%LOCALAPPDATA%\SATUS\ConversorSTEP\tmp` do tamanho do STEP aberto.
-- Memória parado: cerca de 13 MB (medido no Windows; 5 MB no Linux). Durante a conversão o `satus_motor.exe` usa memória proporcional ao arquivo (no teste, 0,8 GB para 41 MB) e a libera ao terminar. 8 GB atendem arquivos de até cerca de 100 MB; acima disso, 16 GB.
+- Cerca de 60 MB livres em disco. Desde a versão 2.1, nada é gravado em disco durante a conversão.
+- Memória parado: cerca de 13 MB (medido no Windows; 5 MB no Linux). Durante a conversão o `satus_motor.exe` usa memória proporcional ao arquivo e a libera ao terminar: 1,1 GB para 69 MB, 3,4 GB para 195 MB e 3,8 GB para 227 MB (precisões Leve e Muito leve). O navegador usa mais 1 a 2 GB nos arquivos muito grandes. 8 GB atendem arquivos de até cerca de 100 MB; acima disso, 16 GB.
 - Edge ou Chrome atualizado.
 
 ## Segurança
 
 - O serviço escuta só em `127.0.0.1:47812`: outras máquinas da rede não o alcançam.
 - Ele aceita pedidos só do visualizador aberto do disco (origem `null`) e de páginas locais. Outras origens são recusadas (código 403). Para liberar o Atlas no futuro, use a variável de ambiente `SATUS_ORIGENS=https://atlas.satusequipamentos.com.br`.
-- O STEP recebido e a malha gerada ficam em arquivos temporários em `%LOCALAPPDATA%\SATUS\ConversorSTEP\tmp`, apagados ao fim de cada conversão (e na inicialização, se sobrar algum). Nada é enviado à internet.
+- O STEP recebido vai direto para o motor, e a malha volta da mesma forma, sem passar pelo disco. Nada é enviado à internet.
