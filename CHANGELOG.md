@@ -2,6 +2,14 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/); versionamento semântico, separado para o visualizador (`vX.Y.Z`) e o conversor (`conversor-vX.Y.Z`).
 
+## Visualizador 1.7.0 (14/12/2026)
+
+- **Abertura escalonada:** o modelo aparece assim que a malha está pronta; arestas, áreas, volumes e materiais são calculados em seguida, com o modelo já na tela (girar, ocultar, selecionar). Com o conversor, as medidas exatas chegam por último. Enquanto isso, o painel mostra "calculando…", a linha de estado indica a etapa e os modos de medição pedem para aguardar.
+- Tempo até o modelo na tela (ambiente de teste, 2 núcleos): C126021 de 53 s para 35 s; layout de 195 MB de 111 s para 88 s; layout de 216 MB de 157 s para 107 s. O tempo até tudo calculado ficou igual ou menor.
+- O arquivo vai ao conversor e ao processamento sem cópias na memória (antes, até três cópias do STEP no navegador).
+- Abrir outro arquivo (ou refinar) durante os cálculos interrompe os do anterior, também no conversor.
+- Compatível com o conversor 2.1 (medidas exatas chegam junto com a malha, como antes).
+
 ## Visualizador 1.6.0 (14/12/2026)
 
 - **Desenho agrupado:** todos os corpos num só objeto (BatchedMesh) e todas as arestas num só traço. O número de pedidos de desenho por quadro passa de cerca de 5.700 (2.864 corpos) para 11, o que deixa o giro e o zoom fluidos em montagens grandes. Seleção, destaque, ocultar e isolar continuam por corpo.
@@ -10,6 +18,13 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/); versio
 - Sem o conversor, nos níveis Leve e Muito leve, o painel avisa que o peso é aproximado (erro de volume de até 2,7% e 7,3%).
 - Arestas de cada corpo devolvidas num só bloco de memória: no layout de 9.639 corpos, a etapa do navegador caiu de 90 s para 14 s.
 - Limite para leitura de materiais no navegador elevado de 250 MB para 700 MB.
+
+## Conversor 2.2.0 (14/12/2026)
+
+- **Resposta em etapas** (quando o visualizador pede, `etapas=1`): primeiro a malha, depois as medidas exatas (`SATUSMED`, ver docs/FORMATO_MALHA.md), calculadas enquanto o visualizador já mostra o modelo. A resposta é enviada aos poucos, sem guardar a malha inteira na memória do serviço. Sem `etapas=1` (visualizador 1.6), a resposta é a mesma da 2.1.
+- `satus_motor --etapas` grava as duas partes em sequência.
+- Novo `POST /cancelar`: encerra na hora a conversão em andamento (o visualizador chama ao abrir outro arquivo).
+- Memória do motor: o modelo STEP lido é liberado logo após a montagem da geometria, e o documento após a árvore. Pico no layout de 216 MB de 3,8 GB para 2,8 GB; no C126021 de 1,1 GB para 0,8 GB.
 
 ## Conversor 2.1.0 (14/12/2026)
 

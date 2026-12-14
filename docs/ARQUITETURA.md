@@ -16,19 +16,20 @@
 
 1. `app.js` consulta `GET /estado`, ao iniciar e a cada vez que a janela volta ao foco.
 2. **Com o conversor ativo:**
-   - `POST /converter?qualidade=...` com os bytes do STEP. Durante a conversão, `GET /progresso` a cada 0,7 s mostra a etapa e o tempo.
-   - O conversor devolve a malha SATUS (ver [FORMATO_MALHA.md](FORMATO_MALHA.md)).
-   - O Web Worker (`core.js`, `processarMalhaSatus`) transforma a malha na mesma estrutura que a biblioteca do navegador produz e segue o caminho comum (`processarResultado`): materiais, árvore, arestas e áreas.
-   - Por fim, `aplicarExato` troca volume, área, área de cada face e CG pelos valores exatos do kernel.
-3. **Sem o conversor**, ou se ele falhar com algo diferente de "arquivo inválido": a leitura é feita no navegador pelo occt-import-js (WASM), como na v1.4.
+   - `POST /converter?qualidade=...&etapas=1` com o arquivo (Blob, sem cópia). Durante a conversão, `GET /progresso` a cada 0,7 s mostra a etapa e o tempo.
+   - **Abertura escalonada:** o conversor manda primeiro a malha SATUS e depois as medidas exatas (`SATUSMED`), calculadas enquanto isso (ver [FORMATO_MALHA.md](FORMATO_MALHA.md)). `converterLocal` lê a resposta aos poucos e entrega a malha assim que ela termina.
+   - O Web Worker trabalha em duas fases: **fase 1** (`malhaParaVer`, mensagem `ver`) devolve só posições, triângulos, caixa e cores, e a página desenha o modelo (`montarCena`); **fase 2** (`processarResultado`, mensagem `ok`) calcula materiais, árvore, arestas e áreas, e a página completa a cena sem refazer o desenho (`completarCena`).
+   - Quando as medidas exatas chegam, `aplicarExatas` troca volume, área, área de cada face e CG pelos valores do kernel.
+   - Abrir outro arquivo durante as fases seguintes: o worker é encerrado e recriado, a resposta é abortada e `POST /cancelar` encerra o motor.
+3. **Sem o conversor**, ou se ele falhar com algo diferente de "arquivo inválido": a leitura é feita no navegador pelo occt-import-js (WASM), também em duas fases (o modelo aparece antes das arestas e medidas).
 4. IGES e BREP vão sempre pela leitura no navegador.
 
 ## Conversor (conversor/src, C++17)
 
 | Arquivo | Função |
 |---|---|
-| `servico.cpp` | `SATUS_Conversor_STEP.exe`. Servidor HTTP local (cpp-httplib) com `/estado`, `/progresso` e `/converter`, uma conversão por vez, controle de origem (CORS) e cabeçalho de rede privada. Passa o STEP recebido direto para a entrada do motor, lê a malha da saída dele e o progresso da saída de erro, sem arquivos temporários. **Não carrega o OpenCASCADE**: parado, cerca de 13 MB de memória no Windows. |
-| `motor.cpp`, `conversao.cpp` | `satus_motor.exe`, um processo por arquivo. Lê o STEP com `STEPCAFControl_Reader` (nomes, cores e estrutura completa). Faz a malha de todas as peças únicas numa só chamada paralela (`BRepMesh_IncrementalMesh`, deflexão relativa à diagonal do modelo, igual ao navegador). Extrai os triângulos por face e calcula volume, área de cada face (a do corpo é a soma) e CG (`BRepGProp`) em paralelo. As cores por face vêm de uma tabela montada uma vez por peça. Peças sem nome de produto recebem o nome do conjunto pai. Monta a árvore aplicando a posição de cada instância e grava a malha SATUS direto no arquivo, instância a instância. Lê o STEP da entrada padrão e grava a malha na saída padrão (`satus_motor - -`), informa o progresso na saída de erro e termina, devolvendo toda a memória ao sistema. |
+| `servico.cpp` | `SATUS_Conversor_STEP.exe`. Servidor HTTP local (cpp-httplib) com `/estado`, `/progresso`, `/converter` e `/cancelar`, uma conversão por vez, controle de origem (CORS) e cabeçalho de rede privada. Passa o STEP recebido direto para a entrada do motor, repassa a saída dele à resposta à medida que sai (envio em partes) e lê o progresso da saída de erro, sem arquivos temporários. **Não carrega o OpenCASCADE**: parado, cerca de 13 MB de memória no Windows. |
+| `motor.cpp`, `conversao.cpp` | `satus_motor.exe`, um processo por arquivo. Lê o STEP com `STEPCAFControl_Reader` (nomes, cores e estrutura completa). Faz a malha de todas as peças únicas numa só chamada paralela (`BRepMesh_IncrementalMesh`, deflexão relativa à diagonal do modelo, igual ao navegador). Extrai os triângulos por face e calcula volume, área de cada face (a do corpo é a soma) e CG (`BRepGProp`) em paralelo. As cores por face vêm de uma tabela montada uma vez por peça. Peças sem nome de produto recebem o nome do conjunto pai. Monta a árvore aplicando a posição de cada instância e grava a malha SATUS instância a instância. Com `--etapas`, grava a malha antes de calcular as medidas e as medidas depois (`SATUSMED`). Libera o modelo STEP lido logo após a montagem da geometria e o documento após a árvore. Lê o STEP da entrada padrão e grava a malha na saída padrão (`satus_motor - -`), informa o progresso na saída de erro e termina, devolvendo toda a memória ao sistema. |
 | `processo.cpp` | Executa o motor e lê a saída dele (Windows e Linux). |
 | `bandeja.cpp` | Ícone na área de notificação, com versão, porta, "Abrir pasta de registros" e "Sair". Recoloca o ícone se o Explorer reiniciar. |
 | `registro.cpp` | Registro em `%LOCALAPPDATA%\SATUS\ConversorSTEP\conversor.log` (até 4 arquivos de 2 MB). |
@@ -57,6 +58,17 @@ Bibliotecas: OpenCASCADE 8.0.2 do conda-forge na variante **sem VTK**. O `cmake 
 - `build.mjs`: embute WASM, núcleo, fontes e logos num só HTML.
 
 ## Desempenho medido
+
+**Abertura escalonada (14/12/2026, mesmo ambiente; visualizador 1.7.0 e conversor 2.2.0, precisão automática):**
+
+| Arquivo | Modelo na tela | Tudo calculado (arestas e medidas exatas) | Antes (1.6.0 / 2.1.0) | Pico do motor |
+|---|---|---|---|---|
+| C126021 (65 MB) | 35 s | 45 s | 53 s | 0,8 GB (antes 1,1) |
+| Layout simplificado (195 MB) | 88 s | 119 s | 111 s | n/m |
+| Layout completo (216 MB) | 107 s | 156 s | 157 s | 2,8 GB (antes 3,8) |
+
+- Com 2 núcleos, o motor (medidas) e o navegador (arestas) disputam o processador na fase final; em máquinas com mais núcleos, o "tudo calculado" tende a ficar mais perto do "na tela".
+- Navegador: até cerca de 3,8 GB de memória no layout de 216 MB (inclui o desenho por software do ambiente de teste).
 
 **Arquivos reais (14/12/2026, ambiente de teste com 2 núcleos e 8 GB, Chrome; visualizador 1.6.0 e conversor 2.1.0):**
 

@@ -3,7 +3,8 @@
 //   satus_motor ENTRADA.step [SAIDA.satusmalha] [-q rapida|normal|alta]
 //   satus_motor --versao
 //
-//   satus_motor - - [-q ...]   STEP pela entrada padrão e malha pela saída padrão (uso pelo serviço, sem arquivos temporários)
+//   satus_motor - - [-q ...] [--etapas]   STEP pela entrada padrão e malha pela saída padrão (uso pelo serviço, sem
+//                                         arquivos temporários); --etapas: malha primeiro, medidas exatas depois
 //
 // Saída de erro (lida pelo SATUS_Conversor_STEP), uma linha por evento:
 //   P <fração 0-1> <texto>          progresso
@@ -34,10 +35,12 @@ static std::string utf8(const wchar_t* w) {
 
 static int executar(const std::vector<std::string>& a) {
   std::string entrada, saida, qualidade = "normal";
+  bool etapas = false;
   for (size_t i = 1; i < a.size(); i++) {
     if (a[i] == "--versao" || a[i] == "versao") { std::printf("%s %s (motor)\n", SATUS_NOME, SATUS_VERSAO); return 0; }
     if (a[i] == "-" && entrada.empty()) { entrada = "-"; continue; }
     if ((a[i] == "-q" || a[i] == "--qualidade") && i + 1 < a.size()) { qualidade = a[++i]; continue; }
+    if (a[i] == "--etapas") { etapas = true; continue; }
     if (entrada.empty()) entrada = a[i];
     else if (saida.empty()) saida = a[i];
   }
@@ -54,7 +57,7 @@ static int executar(const std::vector<std::string>& a) {
     satus::Resumo r = satus::converter(entrada, saida, qualidade, [](double fr, const std::string& t) {
       std::fprintf(stderr, "P %.3f %s\n", fr, t.c_str());
       std::fflush(stderr);
-    });
+    }, etapas);
     std::fprintf(stderr, "%zu corpos, %zu triângulos, %zu peças únicas.", r.corpos, r.triangulos, r.pecas_unicas);
     for (auto& kv : r.tempos) std::fprintf(stderr, " %s %.2f s;", kv.first.c_str(), kv.second);
     std::fprintf(stderr, "\nOK %zu %zu %.2f\n", r.corpos, r.triangulos, r.tempos["total"]);

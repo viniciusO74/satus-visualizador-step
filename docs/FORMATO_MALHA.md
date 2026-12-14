@@ -22,8 +22,9 @@ Gravação: `conversor/src/conversao.cpp`. Leitura: `visualizador/src/core.js` (
 
 ```json
 {
-  "formato": "satus-malha", "versao": 1, "gerador": "SATUS Conversor STEP 2.1.0",
+  "formato": "satus-malha", "versao": 1, "gerador": "SATUS Conversor STEP 2.2.0",
   "unidade": "mm", "qualidade": "normal",   // alta | normal | leve | muito_leve
+  "etapas": true,                            // só na resposta em etapas: medidas na 2a parte (SATUSMED)
   "raiz": { "name": "", "meshes": [], "children": [ { "name": "CONJ_A", "meshes": [0, 1], "children": [] } ] },
   "malhas": [
     {
@@ -47,6 +48,23 @@ Gravação: `conversor/src/conversao.cpp`. Leitura: `visualizador/src/core.js` (
 | `fArea` | float64 por face: área exata (kernel CAD), em mm². Opcional. |
 | `fCor` | Cor por face (índice da face → RGB), só quando o CAD gravou. Opcional. |
 | `exato` | Volume (mm³), área (mm²) e CG (mm) exatos do corpo; `solido` = corpo fechado. Opcional. |
+
+## Resposta em etapas (conversor 2.2, `POST /converter?...&etapas=1` ou `satus_motor --etapas`)
+
+A resposta traz duas partes em sequência:
+
+1. A malha SATUS acima, com `"etapas": true` e **sem** `fArea` e `exato`. O tamanho dela é `16 + N + maior (deslocamento + tamanho)` dos blocos: assim o visualizador sabe onde ela termina e já mostra o modelo.
+2. As medidas exatas, calculadas depois:
+
+| Posição | Tamanho | Conteúdo |
+|---|---|---|
+| 0 | 8 bytes | Assinatura ASCII `SATUSMED` |
+| 8 | uint32 LE | Versão (`1`) |
+| 12 | uint32 LE | Tamanho N do cabeçalho JSON (múltiplo de 4) |
+| 16 | N bytes | `{"formato":"satus-medidas","versao":1,"malhas":[{"volume","area","cg","solido","fArea":[desl, tam]}, ...],"tempos":{...}}`, na mesma ordem das malhas da 1a parte |
+| 16+N | resto | float64 por face (área exata, mm²), blocos referenciados por `fArea` |
+
+Se a 2a parte não chegar (conversão interrompida ou falha no cálculo), o visualizador usa as medidas da malha e avisa.
 
 ## Regras de compatibilidade
 

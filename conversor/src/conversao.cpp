@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -90,6 +91,7 @@ struct CorpoP {
   std::vector<double> pos;       // x,y,z por vértice (coordenadas da peça)
   std::vector<uint32_t> idx;     // 3 por triângulo
   std::vector<FaceP> faces;
+  std::vector<bool> face_com_tri;  // por face explorada: entrou na malha (ordem igual à de `faces`)
   double volume = 0, area = 0, cg[3] = {0, 0, 0};
   bool solido = false;
   Cor cor;                       // cor única de todas as faces (gravada no sólido), quando houver
@@ -168,18 +170,17 @@ std::vector<TopoDS_Shape> corpos_da_peca(const TopoDS_Shape& forma) {
 }
 
 // triângulos por face e propriedades exatas de um corpo (só geometria: pode rodar em paralelo)
-void extrair(CorpoP& c) {
+// 1a etapa: triângulos por face (rápido; basta para mostrar o modelo)
+void extrair_malha(CorpoP& c) {
   uint32_t nv = 0, nt = 0;
   size_t k = 0;
   for (TopExp_Explorer e(c.forma, TopAbs_FACE); e.More(); e.Next(), k++) {
     const TopoDS_Face& face = TopoDS::Face(e.Current());
     TopLoc_Location loc;
-    GProp_GProps g;
-    BRepGProp::SurfaceProperties(face, g);
-    const double area_face = g.Mass();
-    c.area += area_face;                                       // área do corpo = soma das faces (sem integrar duas vezes)
     const Handle(Poly_Triangulation)& tri = BRep_Tool::Triangulation(face, loc);
-    if (tri.IsNull() || tri->NbTriangles() == 0) continue;   // face degenerada: fica fora, como no navegador
+    const bool tem = !tri.IsNull() && tri->NbTriangles() > 0;   // face degenerada: fica fora, como no navegador
+    c.face_com_tri.push_back(tem);
+    if (!tem) continue;
     const bool mover = !loc.IsIdentity();
     const gp_Trsf t = loc.Transformation();
     const int nn = tri->NbNodes(), ntf = tri->NbTriangles();
@@ -198,9 +199,19 @@ void extrair(CorpoP& c) {
     FaceP f;
     f.ini = nt; f.fim = nt + ntf - 1;
     if (k < c.cores_face.size()) f.cor = c.cores_face[k];
-    f.area = area_face;
     c.faces.push_back(f);
     nv += nn; nt += ntf;
+  }
+}
+
+// 2a etapa: medidas exatas do kernel (área de cada face, área do corpo = soma das faces, volume e CG)
+void medir(CorpoP& c) {
+  size_t k = 0, j = 0;
+  for (TopExp_Explorer e(c.forma, TopAbs_FACE); e.More(); e.Next(), k++) {
+    GProp_GProps g;
+    BRepGProp::SurfaceProperties(e.Current(), g);
+    c.area += g.Mass();
+    if (k < c.face_com_tri.size() && c.face_com_tri[k] && j < c.faces.size()) c.faces[j++].area = g.Mass();
   }
   c.solido = c.forma.ShapeType() == TopAbs_SOLID;
   if (c.solido) {
@@ -211,6 +222,25 @@ void extrair(CorpoP& c) {
     c.cg[0] = p.X(); c.cg[1] = p.Y(); c.cg[2] = p.Z();
   }
   c.forma.Nullify();
+}
+
+// executa `fn` em todos os corpos, em paralelo
+template <class F>
+void em_paralelo(std::vector<CorpoP*>& todos, F fn) {
+  std::atomic<size_t> prox{0};
+  const unsigned n = std::max(1u, std::min(std::thread::hardware_concurrency(), 16u));
+  std::vector<std::thread> ts;
+  std::exception_ptr erro;
+  std::mutex m_erro;
+  for (unsigned i = 0; i < n; i++)
+    ts.emplace_back([&] {
+      for (size_t j; (j = prox++) < todos.size();) {
+        try { fn(*todos[j]); }
+        catch (...) { std::lock_guard<std::mutex> l(m_erro); if (!erro) erro = std::current_exception(); }
+      }
+    });
+  for (auto& t : ts) t.join();
+  if (erro) std::rethrow_exception(erro);
 }
 
 /* ---------- JSON ---------- */
@@ -254,10 +284,121 @@ void escrever_u32(std::ostream& f, uint32_t v) {
   f.write(reinterpret_cast<const char*>(b), 4);
 }
 
+std::string tempos_json(const Resumo& r) {
+  std::string js = "{";
+  bool prim = true;
+  for (auto& kv : r.tempos) { if (!prim) js += ','; prim = false; json_texto(js, kv.first); js += ':'; json_num(js, std::round(kv.second * 1000) / 1000); }
+  return js + "}";
+}
+
+std::string cg_json(const CorpoP& c, const gp_Trsf& t) {
+  if (!c.solido) return "null";
+  gp_Pnt g(c.cg[0], c.cg[1], c.cg[2]);
+  g.Transform(t);
+  std::string js = "[";
+  json_num(js, g.X()); js += ','; json_num(js, g.Y()); js += ','; json_num(js, g.Z());
+  return js + "]";
+}
+
+void escrever_cabecalho(std::ostream& f, const char* assinatura, std::string& js) {
+  while (js.size() % 4) js += ' ';
+  f.write(assinatura, 8);
+  escrever_u32(f, SATUS_FORMATO_MALHA);
+  escrever_u32(f, static_cast<uint32_t>(js.size()));
+  f.write(js.data(), static_cast<std::streamsize>(js.size()));
+}
+
+// malha SATUS (formato 1): cabeçalho com os deslocamentos, depois os blocos, instância a instância
+void gravar_malha(std::ostream& f, const std::string& qualidade, const No& raiz, const std::vector<Instancia>& inst,
+                  const std::vector<Prototipo>& protos, bool com_medidas, bool etapas, Resumo& resumo) {
+  std::string js;
+  js.reserve(inst.size() * 400 + 4096);
+  js += "{\"formato\":\"satus-malha\",\"versao\":" + std::to_string(SATUS_FORMATO_MALHA) + ",\"gerador\":\"" SATUS_NOME " " SATUS_VERSAO "\",\"unidade\":\"mm\",\"qualidade\":";
+  json_texto(js, qualidade);
+  if (etapas) js += ",\"etapas\":true";
+  js += ",\"raiz\":";
+  json_no(js, raiz);
+  js += ",\"malhas\":[";
+  uint64_t ofs = 0;
+  auto bloco = [&](uint64_t tam) { std::string s = "[" + std::to_string(ofs) + "," + std::to_string(tam) + "]"; ofs += tam; return s; };
+  resumo.triangulos = 0;
+  for (size_t i = 0; i < inst.size(); i++) {
+    const Instancia& in = inst[i];
+    const CorpoP& c = protos[in.proto].corpos[in.corpo];
+    const uint64_t nv = c.pos.size() / 3, nt = c.idx.size() / 3, nf = c.faces.size();
+    resumo.triangulos += nt;
+    if (i) js += ',';
+    js += "{\"nome\":"; json_texto(js, in.nome);
+    js += ",\"cor\":"; json_cor(js, in.cor);
+    js += ",\"pos\":" + bloco(nv * 12);
+    js += ",\"idx\":" + bloco(nt * 12);
+    js += ",\"fIni\":" + bloco(nf * 4);
+    js += ",\"fFim\":" + bloco(nf * 4);
+    if (com_medidas) js += ",\"fArea\":" + bloco(nf * 8);
+    bool tem_cf = false;
+    for (size_t k = 0; k < nf; k++) {
+      if (!c.faces[k].cor.tem) continue;
+      js += tem_cf ? "," : ",\"fCor\":{";
+      tem_cf = true;
+      js += "\"" + std::to_string(k) + "\":";
+      json_cor(js, c.faces[k].cor);
+    }
+    if (tem_cf) js += '}';
+    if (com_medidas) {
+      js += ",\"exato\":{\"volume\":"; json_num(js, c.volume);
+      js += ",\"area\":"; json_num(js, c.area);
+      js += ",\"cg\":" + cg_json(c, in.trsf);
+      js += c.solido ? ",\"solido\":true}" : ",\"solido\":false}";
+    }
+    js += '}';
+  }
+  js += "],\"tempos\":" + tempos_json(resumo) + "}";
+  escrever_cabecalho(f, "SATUSMSH", js);
+  std::vector<float> pf;
+  std::vector<uint32_t> u;
+  for (const Instancia& in : inst) {
+    const CorpoP& c = protos[in.proto].corpos[in.corpo];
+    pf.resize(c.pos.size());
+    for (size_t k = 0; k < c.pos.size(); k += 3) {
+      double x = c.pos[k], y = c.pos[k + 1], z = c.pos[k + 2];
+      in.trsf.Transforms(x, y, z);
+      pf[k] = static_cast<float>(x); pf[k + 1] = static_cast<float>(y); pf[k + 2] = static_cast<float>(z);
+    }
+    f.write(reinterpret_cast<const char*>(pf.data()), static_cast<std::streamsize>(pf.size() * 4));
+    f.write(reinterpret_cast<const char*>(c.idx.data()), static_cast<std::streamsize>(c.idx.size() * 4));
+    u.resize(c.faces.size());
+    for (size_t k = 0; k < c.faces.size(); k++) u[k] = c.faces[k].ini;
+    f.write(reinterpret_cast<const char*>(u.data()), static_cast<std::streamsize>(u.size() * 4));
+    for (size_t k = 0; k < c.faces.size(); k++) u[k] = c.faces[k].fim;
+    f.write(reinterpret_cast<const char*>(u.data()), static_cast<std::streamsize>(u.size() * 4));
+    if (com_medidas) for (const FaceP& fp : c.faces) f.write(reinterpret_cast<const char*>(&fp.area), 8);
+  }
+}
+
+// medidas exatas (2a parte da conversão em etapas; docs/FORMATO_MALHA.md, "SATUSMED")
+void gravar_medidas(std::ostream& f, const std::vector<Instancia>& inst, const std::vector<Prototipo>& protos, Resumo& resumo) {
+  std::string js = "{\"formato\":\"satus-medidas\",\"versao\":" + std::to_string(SATUS_FORMATO_MALHA) + ",\"malhas\":[";
+  uint64_t ofs = 0;
+  for (size_t i = 0; i < inst.size(); i++) {
+    const CorpoP& c = protos[inst[i].proto].corpos[inst[i].corpo];
+    if (i) js += ',';
+    js += "{\"volume\":"; json_num(js, c.volume);
+    js += ",\"area\":"; json_num(js, c.area);
+    js += ",\"cg\":" + cg_json(c, inst[i].trsf);
+    js += c.solido ? ",\"solido\":true" : ",\"solido\":false";
+    js += ",\"fArea\":[" + std::to_string(ofs) + "," + std::to_string(c.faces.size() * 8) + "]}";
+    ofs += c.faces.size() * 8;
+  }
+  js += "],\"tempos\":" + tempos_json(resumo) + "}";
+  escrever_cabecalho(f, "SATUSMED", js);
+  for (const Instancia& in : inst)
+    for (const FaceP& fp : protos[in.proto].corpos[in.corpo].faces) f.write(reinterpret_cast<const char*>(&fp.area), 8);
+}
+
 }  // namespace
 
 Resumo converter(const std::string& entrada, const std::string& saida, const std::string& qualidade,
-                 const Progresso& progresso) {
+                 const Progresso& progresso, bool etapas) {
   auto avisar = [&](double fr, const std::string& t) { if (progresso) progresso(fr, t); };
   Resumo resumo;
   const auto t0 = Relogio::now();
@@ -274,7 +415,9 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
   app->NewDocument("BinXCAF", doc);
   XCAFDoc_DocumentTool::SetLengthUnit(doc, 1.0, UnitsMethods_LengthUnit_Millimeter);
   Interface_Static::SetCVal("xstep.cascade.unit", "MM");
-  STEPCAFControl_Reader leitor;
+  // o leitor guarda o modelo STEP inteiro (vários GB nos layouts): é liberado logo após a transferência
+  auto leitor_p = std::make_unique<STEPCAFControl_Reader>();
+  STEPCAFControl_Reader& leitor = *leitor_p;
   leitor.SetNameMode(true);
   leitor.SetColorMode(true);
   leitor.SetLayerMode(false);
@@ -287,6 +430,7 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
   avisar(0.25, "Montando a geometria…");
   const auto t1 = Relogio::now();
   if (!leitor.Transfer(doc)) throw ErroConversao("O arquivo foi lido, mas a geometria não pôde ser montada.", true);
+  leitor_p.reset();
   resumo.tempos["transferencia"] = segundos(t1);
 
   Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
@@ -330,7 +474,7 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
 
   /* 3) corpos de cada peça: cores das faces (consulta ao documento, sequencial) e geometria (paralelo) */
   const auto t3 = Relogio::now();
-  avisar(0.6, "Extraindo triângulos e medidas…");
+  avisar(0.6, "Extraindo triângulos…");
   std::vector<Prototipo> protos(pecas.size());
   std::vector<CorpoP*> todos;
   for (size_t k = 0; k < pecas.size(); k++) {
@@ -354,22 +498,7 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
     }
   }
   for (auto& p : protos) for (auto& c : p.corpos) todos.push_back(&c);
-  {
-    std::atomic<size_t> prox{0};
-    const unsigned n = std::max(1u, std::min(std::thread::hardware_concurrency(), 16u));
-    std::vector<std::thread> ts;
-    std::exception_ptr erro;
-    std::mutex m_erro;
-    for (unsigned i = 0; i < n; i++)
-      ts.emplace_back([&] {
-        for (size_t j; (j = prox++) < todos.size();) {
-          try { extrair(*todos[j]); }
-          catch (...) { std::lock_guard<std::mutex> l(m_erro); if (!erro) erro = std::current_exception(); }
-        }
-      });
-    for (auto& t : ts) t.join();
-    if (erro) std::rethrow_exception(erro);
-  }
+  em_paralelo(todos, extrair_malha);
   resumo.tempos["extracao"] = segundos(t3);
 
   /* 4) árvore completa e instâncias posicionadas */
@@ -413,91 +542,40 @@ Resumo converter(const std::string& entrada, const std::string& saida, const std
   }
   if (inst.empty()) throw ErroConversao("O arquivo não tem sólidos nem superfícies para mostrar.", true);
   resumo.tempos["montagem"] = segundos(t4);
+  // documento (nomes, cores, estrutura) não é mais usado: as formas dos corpos seguem vivas para as medidas
+  pecas.clear();
+  livres.Clear();
+  st.Nullify();
+  app->Close(doc);
+  doc.Nullify();
 
-  /* 5) gravação: cabeçalho com os deslocamentos, depois os blocos (instância a instância, sem copiar tudo na memória) */
-  avisar(0.9, "Gravando a malha…");
-  const auto t5 = Relogio::now();
-  std::string js;
-  js.reserve(inst.size() * 400 + 4096);
-  js += "{\"formato\":\"satus-malha\",\"versao\":" + std::to_string(SATUS_FORMATO_MALHA) + ",\"gerador\":\"" SATUS_NOME " " SATUS_VERSAO "\",\"unidade\":\"mm\",\"qualidade\":";
-  json_texto(js, nome_q);
-  js += ",\"raiz\":";
-  json_no(js, raiz);
-  js += ",\"malhas\":[";
-  uint64_t ofs = 0;
-  auto bloco = [&](uint64_t tam) { std::string s = "[" + std::to_string(ofs) + "," + std::to_string(tam) + "]"; ofs += tam; return s; };
-  for (size_t i = 0; i < inst.size(); i++) {
-    const Instancia& in = inst[i];
-    const CorpoP& c = protos[in.proto].corpos[in.corpo];
-    const uint64_t nv = c.pos.size() / 3, nt = c.idx.size() / 3, nf = c.faces.size();
-    resumo.triangulos += nt;
-    if (i) js += ',';
-    js += "{\"nome\":"; json_texto(js, in.nome);
-    js += ",\"cor\":"; json_cor(js, in.cor);
-    js += ",\"pos\":" + bloco(nv * 12);
-    js += ",\"idx\":" + bloco(nt * 12);
-    js += ",\"fIni\":" + bloco(nf * 4);
-    js += ",\"fFim\":" + bloco(nf * 4);
-    js += ",\"fArea\":" + bloco(nf * 8);
-    bool tem_cf = false;
-    for (size_t k = 0; k < nf; k++) {
-      if (!c.faces[k].cor.tem) continue;
-      js += tem_cf ? "," : ",\"fCor\":{";
-      tem_cf = true;
-      js += "\"" + std::to_string(k) + "\":";
-      json_cor(js, c.faces[k].cor);
-    }
-    if (tem_cf) js += '}';
-    js += ",\"exato\":{\"volume\":"; json_num(js, c.volume);
-    js += ",\"area\":"; json_num(js, c.area);
-    js += ",\"cg\":";
-    if (c.solido) {
-      gp_Pnt g(c.cg[0], c.cg[1], c.cg[2]);
-      g.Transform(in.trsf);
-      js += '['; json_num(js, g.X()); js += ','; json_num(js, g.Y()); js += ','; json_num(js, g.Z()); js += ']';
-    } else js += "null";
-    js += c.solido ? ",\"solido\":true}}" : ",\"solido\":false}}";
-  }
-  js += "],\"tempos\":{";
-  bool prim = true;
-  for (auto& kv : resumo.tempos) { if (!prim) js += ','; prim = false; json_texto(js, kv.first); js += ':'; json_num(js, std::round(kv.second * 1000) / 1000); }
-  js += "}}";
-  while (js.size() % 4) js += ' ';
-
-  // "-" = malha pela saída padrão (o serviço lê direto, sem arquivo temporário)
+  /* 5) medidas exatas e gravação. Em etapas (uso pelo serviço): primeiro a malha, que o visualizador já mostra,
+        depois as medidas exatas, calculadas enquanto isso. Sem etapas (arquivo): tudo numa malha só. */
   std::ofstream arquivo;
   if (saida != "-") {
     arquivo.open(fs::u8path(saida), std::ios::binary | std::ios::trunc);
     if (!arquivo) throw ErroConversao("Não foi possível gravar a malha convertida.", false);
   }
   std::ostream& f = saida == "-" ? std::cout : static_cast<std::ostream&>(arquivo);
-  f.write("SATUSMSH", 8);
-  escrever_u32(f, SATUS_FORMATO_MALHA);
-  escrever_u32(f, static_cast<uint32_t>(js.size()));
-  f.write(js.data(), static_cast<std::streamsize>(js.size()));
-  std::vector<float> pf;
-  std::vector<uint32_t> u;
-  for (const Instancia& in : inst) {
-    const CorpoP& c = protos[in.proto].corpos[in.corpo];
-    pf.resize(c.pos.size());
-    for (size_t k = 0; k < c.pos.size(); k += 3) {
-      double x = c.pos[k], y = c.pos[k + 1], z = c.pos[k + 2];
-      in.trsf.Transforms(x, y, z);
-      pf[k] = static_cast<float>(x); pf[k + 1] = static_cast<float>(y); pf[k + 2] = static_cast<float>(z);
-    }
-    f.write(reinterpret_cast<const char*>(pf.data()), static_cast<std::streamsize>(pf.size() * 4));
-    f.write(reinterpret_cast<const char*>(c.idx.data()), static_cast<std::streamsize>(c.idx.size() * 4));
-    u.resize(c.faces.size());
-    for (size_t k = 0; k < c.faces.size(); k++) u[k] = c.faces[k].ini;
-    f.write(reinterpret_cast<const char*>(u.data()), static_cast<std::streamsize>(u.size() * 4));
-    for (size_t k = 0; k < c.faces.size(); k++) u[k] = c.faces[k].fim;
-    f.write(reinterpret_cast<const char*>(u.data()), static_cast<std::streamsize>(u.size() * 4));
-    for (const FaceP& fp : c.faces) f.write(reinterpret_cast<const char*>(&fp.area), 8);
-  }
+  auto calcular_medidas = [&] {
+    avisar(etapas ? 0.92 : 0.75, "Calculando áreas, volumes e centros de gravidade exatos…");
+    const auto tm = Relogio::now();
+    em_paralelo(todos, medir);
+    resumo.tempos["medidas"] = segundos(tm);
+  };
+  const auto t5 = Relogio::now();
+  if (!etapas) calcular_medidas();
+  avisar(etapas ? 0.85 : 0.9, "Gravando a malha…");
+  gravar_malha(f, nome_q, raiz, inst, protos, !etapas, etapas, resumo);
   f.flush();
+  if (etapas) {
+    calcular_medidas();
+    gravar_medidas(f, inst, protos, resumo);
+    f.flush();
+  }
   if (arquivo.is_open()) arquivo.close();
   if (!f || (saida != "-" && arquivo.fail())) throw ErroConversao("Falha ao gravar a malha convertida (disco cheio?).", false);
-  resumo.tempos["gravacao"] = segundos(t5);
+  resumo.tempos["gravacao"] = segundos(t5) - resumo.tempos["medidas"];
   resumo.tempos["total"] = segundos(t0);
   resumo.corpos = inst.size();
   return resumo;

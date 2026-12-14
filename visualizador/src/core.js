@@ -316,6 +316,35 @@
     };
   }
 
+  /* 1a fase da abertura: só o necessário para desenhar (posições, triângulos, caixa e cores por face).
+     A página mostra o modelo com isto enquanto a 2a fase calcula arestas, áreas, volumes e materiais. */
+  function malhaParaVer(m) {
+    var pa = m.attributes.position.array, ia = m.index.array;
+    var pos = pa instanceof Float32Array ? pa.slice() : Float32Array.from(pa);
+    var idx = ia instanceof Uint32Array ? ia.slice() : Uint32Array.from(ia);
+    var nV = pos.length / 3, nT = idx.length / 3, i, k;
+    var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (i = 0; i < nV; i++) for (k = 0; k < 3; k++) { var q = pos[3 * i + k]; if (q < mn[k]) mn[k] = q; if (q > mx[k]) mx[k] = q; }
+    if (!nV) { mn = [0, 0, 0]; mx = [0, 0, 0]; }
+    var faces = m.brep_faces || [], nF = faces.length, fCor = null, triFace = null;
+    for (i = 0; i < nF && !fCor; i++) if (faces[i].color) fCor = new Float32Array(3 * (nF + 1)).fill(-1);
+    if (fCor) {
+      triFace = new Int32Array(nT).fill(nF);
+      for (i = 0; i < nF; i++) {
+        for (var t = faces[i].first; t <= faces[i].last && t < nT; t++) triFace[t] = i;
+        if (faces[i].color) { fCor[3 * i] = faces[i].color[0]; fCor[3 * i + 1] = faces[i].color[1]; fCor[3 * i + 2] = faces[i].color[2]; }
+      }
+    }
+    var na = m.attributes.normal && m.attributes.normal.array;
+    var nor = na && na.length === pos.length ? Float32Array.from(na) : null;
+    return { nome: m.name || '', cor: m.color || null, pos: pos, nor: nor, idx: idx, nTri: nT, nFaces: nF, min: mn, max: mx, fCor: fCor, triFace: triFace };
+  }
+  function transferiveisVer(r) {
+    var l = [];
+    r.malhas.forEach(function (m) { ['pos', 'nor', 'idx', 'fCor', 'triFace'].forEach(function (k) { if (m[k]) l.push(m[k].buffer); }); });
+    return l;
+  }
+
   function transferiveis(r) {
     var l = [];
     r.malhas.forEach(function (m) {
@@ -541,8 +570,12 @@
 
   /* etapa comum: materiais, árvore e medidas de cada corpo, a partir da saída da leitura
      (biblioteca do navegador ou conversor local; mesmo formato: root, meshes[]) */
-  function processarResultado(res, bytes, ext, qualidade, progresso, t0, tLeitura) {
+  function processarResultado(res, bytes, ext, qualidade, progresso, t0, tLeitura, aoVer) {
     var params = QUALIDADES[qualidade] || QUALIDADES.normal;
+    if (aoVer) {
+      // abertura escalonada: a página já desenha o modelo; posições e triângulos não voltam na 2a fase
+      aoVer({ raiz: JSON.parse(JSON.stringify(res.root)), malhas: res.meshes.map(malhaParaVer), qualidade: qualidade, origem: res.origem || 'navegador' });
+    }
     // materiais do arquivo: por nome da peça (nome da malha ou do nó que a contém)
     var mats = null, matDe = [], nomeDe = [], porPosicao = 0, base = null, niveis = 0;
     if (ext === 'step' || ext === 'stp') {
@@ -583,6 +616,7 @@
       malhas.push(processarMalha(res.meshes[i], params));
       if (res.meshes[i].exato) aplicarExato(malhas[i], res.meshes[i].exato, res.meshes[i].fAreaExata);
       malhas[i].mat = matDe[i] || null;
+      if (aoVer) { malhas[i].pos = null; malhas[i].nor = null; malhas[i].idx = null; }
       if (nomeDe[i]) malhas[i].nome = nomeDe[i];
       res.meshes[i] = null;
       if (progresso && (i % 20 === 0 || i === n - 1)) progresso('Calculando arestas, áreas e volumes… ' + (i + 1) + ' de ' + n, 0.4 + 0.6 * (i + 1) / n);
@@ -601,7 +635,7 @@
   }
 
   var occtPromessa = null;
-  function processar(bytes, nomeArq, qualidade, wasm, progresso) {
+  function processar(bytes, nomeArq, qualidade, wasm, progresso, aoVer) {
     var fabrica = G.occtimportjs;
     if (!occtPromessa) occtPromessa = fabrica(wasm ? { wasmBinary: wasm } : {});
     return occtPromessa.then(function (occt) {
@@ -613,7 +647,7 @@
       else if (ext === 'brep' || ext === 'brp') res = occt.ReadBrepFile(bytes, params);
       else res = occt.ReadStepFile(bytes, params);
       if (!res || !res.success) throw new Error('O arquivo não pôde ser lido. Verifique se é um STEP válido.');
-      return processarResultado(res, bytes, ext, qualidade, progresso, t0, Date.now() - t0);
+      return processarResultado(res, bytes, ext, qualidade, progresso, t0, Date.now() - t0, aoVer);
     });
   }
 
@@ -634,21 +668,25 @@
     });
     return { root: cab.raiz, meshes: meshes, cab: cab };
   }
-  function processarMalhaSatus(buf, bytes, nomeArq, qualidade, progresso) {
+  function processarMalhaSatus(buf, bytes, nomeArq, qualidade, progresso, aoVer) {
     var t0 = Date.now();
     progresso && progresso('Lendo a malha convertida…', 0.05);
-    var lida = lerMalhaSatus(buf), res = { root: lida.root, meshes: lida.meshes, origem: 'conversor', exato: true };
+    // em etapas, as medidas exatas chegam depois, separadas (lerMedidasSatus, na página)
+    var lida = lerMalhaSatus(buf), res = { root: lida.root, meshes: lida.meshes, origem: 'conversor', exato: !lida.cab.etapas };
     var ext = (nomeArq.split('.').pop() || '').toLowerCase();
-    return Promise.resolve(processarResultado(res, bytes, ext, lida.cab.qualidade || qualidade, progresso, t0, Date.now() - t0));
+    return Promise.resolve(processarResultado(res, bytes, ext, lida.cab.qualidade || qualidade, progresso, t0, Date.now() - t0, aoVer));
   }
 
-  G.SATUS_STEP = { processar: processar, processarMalhaSatus: processarMalhaSatus, lerMalhaSatus: lerMalhaSatus, processarMalha: processarMalha, lerMateriais: lerMateriais, lerProdutos: lerProdutos, lerEstrutura: lerEstrutura, reconstruirArvore: reconstruirArvore, transferiveis: transferiveis, QUALIDADES: QUALIDADES };
+  G.SATUS_STEP = { malhaParaVer: malhaParaVer, processar: processar, processarMalhaSatus: processarMalhaSatus, lerMalhaSatus: lerMalhaSatus, processarMalha: processarMalha, lerMateriais: lerMateriais, lerProdutos: lerProdutos, lerEstrutura: lerEstrutura, reconstruirArvore: reconstruirArvore, transferiveis: transferiveis, QUALIDADES: QUALIDADES };
 
   // modo worker
   if (typeof G.importScripts === 'function' && typeof G.document === 'undefined') {
     G.onmessage = function (ev) {
       var d = ev.data, prog = function (txt, fr) { G.postMessage({ tipo: 'progresso', txt: txt, fr: fr }); };
-      (d.malha ? processarMalhaSatus(d.malha, d.bytes, d.nome, d.qualidade, prog) : processar(d.bytes, d.nome, d.qualidade, d.wasm, prog))
+      var ver = d.etapas ? function (rv) { G.postMessage({ tipo: 'ver', res: rv }, transferiveisVer(rv)); } : null;
+      // o arquivo chega como Blob (sem cópia na mensagem) e é lido aqui; "bytes" fica para quem já tem o conteúdo
+      (d.arq ? d.arq.arrayBuffer().then(function (b) { return new Uint8Array(b); }) : Promise.resolve(d.bytes))
+        .then(function (bytes) { return d.malha ? processarMalhaSatus(d.malha, bytes, d.nome, d.qualidade, prog, ver) : processar(bytes, d.nome, d.qualidade, d.wasm, prog, ver); })
         .then(function (r) { G.postMessage({ tipo: 'ok', res: r }, transferiveis(r)); })
         .catch(function (err) { G.postMessage({ tipo: 'erro', msg: String(err && err.message || err) }); });
     };

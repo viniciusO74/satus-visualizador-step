@@ -131,8 +131,35 @@ std::string qualidade_valida(const std::string& q) {
   return "normal";
 }
 
-// O STEP vai direto do pedido HTTP para a entrada do motor e a malha volta pela saída dele:
-// nenhum arquivo temporário (o antivírus não reexamina o STEP nem a malha, e nada do cliente fica no disco).
+// Uma conversão em andamento. Vive até o fim do envio da resposta (a malha sai em partes, enquanto o motor trabalha).
+struct Conversao {
+  Processo p;
+  std::thread t_erro;
+  std::string nome, q, msg_erro;
+  std::atomic<bool> ok{false}, invalido{false};
+  std::vector<char> pendente, buf = std::vector<char>(1 << 20);
+  size_t enviados = 0;
+  bool terminou = false;
+  void finalizar(bool forcar) {
+    if (terminou) return;
+    terminou = true;
+    { std::lock_guard<std::mutex> l(m_motor); if (motor_atual == &p) motor_atual = nullptr; }   // antes de esperar: /cancelar não toca processo já encerrado
+    if (forcar) p.encerrar();
+    if (t_erro.joinable()) t_erro.join();
+    const int codigo = p.esperar();
+    const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - estado.inicio).count();
+    char t[32];
+    std::snprintf(t, sizeof t, "%.2f", dt);
+    if (ok && codigo == 0) info("Concluído " + nome + " em " + t + " s, " + std::to_string(enviados / 1048576) + " MB enviados");
+    else erro("Conversão de " + nome + " incompleta após " + t + " s (" + (forcar ? std::string("envio interrompido") : msg_erro.empty() ? "código " + std::to_string(codigo) : msg_erro) + ")");
+    atualizar(0, "");
+    estado.ativo = false;
+  }
+};
+
+// O STEP vai direto do pedido HTTP para a entrada do motor, e a saída do motor vai direto para a resposta:
+// sem arquivos temporários (o antivírus não reexamina o STEP nem a malha, e nada do cliente fica no disco).
+// Em etapas (pedido pelo visualizador): a malha sai primeiro (o modelo já aparece) e as medidas exatas depois.
 void converter(const httplib::Request& req, httplib::Response& res, const httplib::ContentReader& leitor,
                const std::string& motor) {
   if (estado.ativo.exchange(true)) {
@@ -140,40 +167,43 @@ void converter(const httplib::Request& req, httplib::Response& res, const httpli
     json(req, res, 409, "{\"erro\":\"O conversor está ocupado com outro arquivo. Tente de novo em instantes.\"}");
     return;
   }
-  struct Liberar { ~Liberar() { atualizar(0, ""); estado.ativo = false; } } liberar;
   { std::lock_guard<std::mutex> l(estado.m); estado.inicio = std::chrono::steady_clock::now(); }
   atualizar(0.02, "Recebendo o arquivo…");
-  if (req.get_header_value("Content-Length") == "0") { json(req, res, 400, "{\"erro\":\"Arquivo vazio.\"}"); return; }
-
-  const std::string q = qualidade_valida(req.has_param("qualidade") ? req.get_param_value("qualidade") : "normal");
-  const std::string nome = decodificar_url(req.get_header_value("X-Nome-Arquivo"));
-  Processo p;
-  if (!p.iniciar(motor, {"-", "-", "-q", q})) {
+  auto ctx = std::make_shared<Conversao>();
+  ctx->q = qualidade_valida(req.has_param("qualidade") ? req.get_param_value("qualidade") : "normal");
+  ctx->nome = decodificar_url(req.get_header_value("X-Nome-Arquivo"));
+  auto falhar = [&](int status, const std::string& msg) {
+    json(req, res, status, "{\"erro\":" + json_texto(msg) + "}");
+  };
+  if (req.get_header_value("Content-Length") == "0") {
     leitor([](const char*, size_t) { return true; });
-    erro("Não foi possível iniciar o motor: " + motor);
-    json(req, res, 500, "{\"erro\":\"Não foi possível iniciar o motor de conversão. Reinstale o conversor.\"}");
+    ctx->terminou = true; atualizar(0, ""); estado.ativo = false;
+    falhar(400, "Arquivo vazio.");
     return;
   }
-  { std::lock_guard<std::mutex> l(m_motor); motor_atual = &p; }
-
-  // saída (malha) e saída de erro (progresso) lidas em paralelo enquanto o STEP é enviado
-  std::string malha, msg_erro;
-  bool ok = false, invalido = false;
-  std::thread t_saida([&] {
-    std::vector<char> b(1 << 20);
-    for (size_t n; (n = p.ler_saida(b.data(), b.size())) > 0;) malha.append(b.data(), n);
-  });
-  std::thread t_erro([&] {
+  // etapas=1: visualizador 1.7 ou mais novo (malha primeiro, medidas depois); sem ele, tudo numa malha só (1.6)
+  std::vector<std::string> args{"-", "-", "-q", ctx->q};
+  if (req.has_param("etapas") && req.get_param_value("etapas") == "1") args.push_back("--etapas");
+  if (!ctx->p.iniciar(motor, args)) {
+    leitor([](const char*, size_t) { return true; });
+    erro("Não foi possível iniciar o motor: " + motor);
+    ctx->terminou = true; atualizar(0, ""); estado.ativo = false;
+    falhar(500, "Não foi possível iniciar o motor de conversão. Reinstale o conversor.");
+    return;
+  }
+  { std::lock_guard<std::mutex> l(m_motor); motor_atual = &ctx->p; }
+  Conversao* c = ctx.get();
+  c->t_erro = std::thread([c] {
     std::string linha;
-    while (p.ler_linha_erro(linha)) {
+    while (c->p.ler_linha_erro(linha)) {
       if (linha.rfind("P ", 0) == 0) {
         const size_t e = linha.find(' ', 2);
         if (e != std::string::npos) atualizar(std::atof(linha.substr(2, e - 2).c_str()), linha.substr(e + 1));
       } else if (linha.rfind("OK ", 0) == 0) {
-        ok = true;
+        c->ok = true;
       } else if (linha.rfind("ERRO ", 0) == 0 && linha.size() > 7) {
-        invalido = linha[5] == '1';
-        msg_erro = linha.substr(7);
+        c->invalido = linha[5] == '1';
+        c->msg_erro = linha.substr(7);
       } else if (!linha.empty()) {
         info("motor: " + linha);
       }
@@ -183,30 +213,43 @@ void converter(const httplib::Request& req, httplib::Response& res, const httpli
   bool enviando = true;
   leitor([&](const char* d, size_t n) {
     recebido += n;
-    if (enviando) enviando = p.escrever(d, n);   // motor encerrado antes do fim: o resto é descartado
+    if (enviando) enviando = c->p.escrever(d, n);   // motor encerrado antes do fim: o resto é descartado
     return true;
   });
-  p.fechar_entrada();
-  info("Convertendo " + (nome.empty() ? std::string("arquivo") : nome) + " (" + std::to_string(recebido / 1048576) +
-       " MB, " + q + ")");
-  t_saida.join();
-  t_erro.join();
-  const int codigo = p.esperar();
-  { std::lock_guard<std::mutex> l(m_motor); motor_atual = nullptr; }
-  const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - estado.inicio).count();
+  c->p.fechar_entrada();
+  info("Convertendo " + (c->nome.empty() ? std::string("arquivo") : c->nome) + " (" + std::to_string(recebido / 1048576) +
+       " MB, " + c->q + ")");
 
-  if (!ok || codigo != 0 || malha.size() < 16 || malha.compare(0, 8, "SATUSMSH") != 0) {
-    if (msg_erro.empty()) msg_erro = "O motor de conversão terminou com erro (código " + std::to_string(codigo) + ").";
-    (invalido ? aviso : erro)("Falha em " + nome + ": " + msg_erro);
-    json(req, res, invalido ? 422 : 500, "{\"erro\":" + json_texto(msg_erro) + "}");
+  // espera o começo da malha; se o motor terminar sem nada, é erro (arquivo inválido ou falha)
+  const size_t n = c->p.ler_saida(c->buf.data(), c->buf.size());
+  if (n == 0) {
+    c->finalizar(false);
+    const std::string msg = c->msg_erro.empty() ? "O motor de conversão terminou com erro." : c->msg_erro;
+    (c->invalido ? aviso : erro)("Falha em " + c->nome + ": " + msg);
+    falhar(c->invalido ? 422 : 500, msg);
     return;
   }
+  c->pendente.assign(c->buf.begin(), c->buf.begin() + static_cast<long>(n));
   char t[32];
-  std::snprintf(t, sizeof t, "%.2f", dt);
-  info("Concluído " + nome + " em " + t + " s, " + std::to_string(malha.size() / 1048576) + " MB de malha");
+  std::snprintf(t, sizeof t, "%.2f", std::chrono::duration<double>(std::chrono::steady_clock::now() - estado.inicio).count());
   cors(req, res);
   res.set_header("X-Tempo-Conversao", t);
-  res.set_content(std::move(malha), "application/octet-stream");
+  res.set_chunked_content_provider(
+      "application/octet-stream",
+      [ctx](size_t, httplib::DataSink& sink) {
+        if (!ctx->pendente.empty()) {
+          const bool r = sink.write(ctx->pendente.data(), ctx->pendente.size());
+          ctx->enviados += ctx->pendente.size();
+          ctx->pendente.clear();
+          return r;
+        }
+        const size_t m = ctx->p.ler_saida(ctx->buf.data(), ctx->buf.size());
+        if (m > 0) { ctx->enviados += m; return sink.write(ctx->buf.data(), m); }
+        ctx->finalizar(false);   // fim da saída do motor: malha e medidas enviadas (ou medidas ausentes, se ele falhou)
+        sink.done();
+        return true;
+      },
+      [ctx](bool) { ctx->finalizar(true); });   // navegador fechou antes do fim: encerra o motor
 }
 
 }  // namespace
@@ -258,6 +301,14 @@ int main(int argc, char** argv) {
     char b[64];
     std::snprintf(b, sizeof b, ",\"fr\":%.3f,\"segundos\":%.1f}", estado.fr, s);
     json(req, res, 200, std::string("{\"ativo\":") + (estado.ativo ? "true" : "false") + ",\"txt\":" + json_texto(estado.txt) + b);
+  });
+  // o visualizador abriu outro arquivo antes de receber as medidas do anterior: encerra o motor já
+  // (sem isso, a interrupção só seria notada quando o motor voltasse a enviar dados)
+  svr.Post("/cancelar", [](const httplib::Request& req, httplib::Response& res) {
+    bool havia = false;
+    { std::lock_guard<std::mutex> l(m_motor); if (motor_atual) { motor_atual->encerrar(); havia = true; } }
+    if (havia) info("Conversão cancelada pelo visualizador");
+    json(req, res, 200, std::string("{\"cancelada\":") + (havia ? "true" : "false") + "}");
   });
   svr.Post("/converter", [&motor](const httplib::Request& req, httplib::Response& res, const httplib::ContentReader& leitor) {
     converter(req, res, leitor, motor);

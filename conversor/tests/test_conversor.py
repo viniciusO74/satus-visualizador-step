@@ -42,6 +42,23 @@ def ler_malha(dados: bytes) -> dict:
     return cab
 
 
+def mensagens(dados: bytes) -> list:
+    """Separa as mensagens de uma resposta em etapas: malha (SATUSMSH) e depois medidas (SATUSMED)."""
+    out, o = [], 0
+    while o + 16 <= len(dados):
+        ass = dados[o:o + 8]
+        _, n = struct.unpack('<II', dados[o + 8:o + 16])
+        cab = json.loads(dados[o + 16:o + 16 + n].decode('utf-8'))
+        fim = o + 16 + n
+        for m in cab['malhas']:
+            for k in ('pos', 'idx', 'fIni', 'fFim', 'fArea'):
+                if k in m:
+                    fim = max(fim, o + 16 + n + m[k][0] + m[k][1])
+        out.append((ass, cab, dados[o:fim]))
+        o = fim
+    return out
+
+
 def desenho(no):
     s = no['name'] or '?'
     if no['meshes']:
@@ -109,6 +126,20 @@ class TestMotor(unittest.TestCase):
         self.assertEqual(json.dumps(cab['raiz']), json.dumps(ref['raiz']))
         self.assertEqual([m['exato'] for m in cab['malhas']], [m['exato'] for m in ref['malhas']])
 
+    def test_etapas(self):
+        """Malha primeiro (sem medidas), medidas exatas depois: iguais às da conversão numa malha só."""
+        dados = (AMOSTRAS / 'teste_montagem.step').read_bytes()
+        r = subprocess.run([str(MOTOR), '-', '-', '-q', 'normal', '--etapas'], input=dados, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        msgs = mensagens(r.stdout)
+        self.assertEqual([m[0] for m in msgs], [b'SATUSMSH', b'SATUSMED'])
+        malha, med = msgs[0][1], msgs[1][1]
+        self.assertTrue(malha['etapas'])
+        self.assertTrue(all('exato' not in m and 'fArea' not in m for m in malha['malhas']))
+        ref = self.montagem['malhas']
+        self.assertEqual([{k: m[k] for k in ('volume', 'area', 'cg', 'solido')} for m in med['malhas']], [m['exato'] for m in ref])
+        self.assertEqual(json.dumps(malha['raiz']), json.dumps(self.montagem['raiz']))
+
     def test_niveis_de_precisao(self):
         tri = {q: sum(len(m['idx']) // 3 for m in converter('teste_montagem.step', q)['malhas'])
                for q in ('alta', 'normal', 'leve', 'muito_leve')}
@@ -160,15 +191,27 @@ class TestServico(unittest.TestCase):
         self.assertEqual(j['formato'], 1)
         self.assertEqual(j['nome'], 'SATUS Conversor STEP')
 
+    def test_cancelar(self):
+        """Sem conversão em andamento, nada a cancelar; o serviço segue atendendo."""
+        j = json.loads(self.pedir('/cancelar', b'').read())
+        self.assertFalse(j['cancelada'])
+        self.assertEqual(json.loads(self.pedir('/estado').read())['ocupado'], False)
+
     def test_origem_recusada(self):
         with self.assertRaises(urllib.error.HTTPError) as c:
             self.pedir('/estado', origem='https://exemplo.com')
         self.assertEqual(c.exception.code, 403)
 
     def test_converter(self):
-        r = self.pedir('/converter?qualidade=leve', (AMOSTRAS / 'teste_hierarquia.step').read_bytes())
+        # visualizador 1.6 (sem etapas): uma malha só, já com as medidas exatas
+        antigo = ler_malha(self.pedir('/converter?qualidade=leve', (AMOSTRAS / 'teste_hierarquia.step').read_bytes()).read())
+        self.assertTrue(all('exato' in m for m in antigo['malhas']))
+        r = self.pedir('/converter?qualidade=leve&etapas=1', (AMOSTRAS / 'teste_hierarquia.step').read_bytes())
         self.assertEqual(r.headers['Access-Control-Allow-Origin'], 'null')
-        self.assertEqual(len(ler_malha(r.read())['malhas']), 10)
+        msgs = mensagens(r.read())          # malha e, em seguida, as medidas exatas
+        self.assertEqual([m[0] for m in msgs], [b'SATUSMSH', b'SATUSMED'])
+        self.assertEqual(len(ler_malha(msgs[0][2])['malhas']), 10)
+        self.assertEqual(len(msgs[1][1]['malhas']), 10)
 
     def test_arquivo_invalido(self):
         with self.assertRaises(urllib.error.HTTPError) as c:

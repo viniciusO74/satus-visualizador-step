@@ -10,7 +10,7 @@ const p = await b.newPage({ viewport: { width: 1600, height: 900 } });
 const logs = []; p.on('console', m => { if (m.type() === 'error') logs.push('ERR: ' + m.text()); }); p.on('pageerror', e => logs.push('PAGEERROR: ' + e.message));
 await p.goto(pathToFileURL(path.join(aqui, '../dist/SATUS_Visualizador_STEP.html')).href);
 await p.setInputFiles('#arq', path.join(aqui, 'teste_montagem.step'));
-await p.waitForFunction(() => document.getElementById('estado').textContent.includes('corpo'), null, { timeout: 60000 });
+await p.waitForFunction(() => window.SATUS_VISOR && window.SATUS_VISOR.E.completo, null, { timeout: 120000 });   // abertura escalonada: espera as medidas
 await p.waitForTimeout(700);
 const tela = async (a, para, px = 3) => p.evaluate(([a, para, px]) => {
   const V = window.SATUS_VISOR, r = document.querySelector('#tela canvas').getBoundingClientRect();

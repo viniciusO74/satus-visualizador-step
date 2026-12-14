@@ -29,8 +29,10 @@ struct Resumo {
 };
 
 // Lê `entrada` (caminho UTF-8) e grava a malha SATUS em `saida` (caminho UTF-8).
-// qualidade: "rapida", "normal" ou "alta" (mesmos parâmetros do visualizador).
+// qualidade: "alta", "normal", "leve" ou "muito_leve" (mesmos parâmetros do visualizador).
+// etapas: grava primeiro a malha (sem medidas) e depois as medidas exatas ("SATUSMED"), para o visualizador
+// mostrar o modelo antes; sem etapas, uma malha só, já com as medidas. "-" = entrada/saída padrão.
 Resumo converter(const std::string& entrada, const std::string& saida, const std::string& qualidade,
-                 const Progresso& progresso);
+                 const Progresso& progresso, bool etapas = false);
 
 }  // namespace satus
