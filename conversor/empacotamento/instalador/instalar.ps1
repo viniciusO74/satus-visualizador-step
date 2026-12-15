@@ -8,7 +8,17 @@ $origem = Split-Path -Parent $MyInvocation.MyCommand.Path
 $destino = Join-Path $env:LOCALAPPDATA 'Programs\SATUS\ConversorSTEP'
 $exe = Join-Path $destino 'SATUS_Conversor_STEP.exe'
 $pacote = Join-Path $origem 'SATUS_Conversor_STEP'
-if (-not (Test-Path (Join-Path $pacote 'SATUS_Conversor_STEP.exe'))) { throw "Pasta SATUS_Conversor_STEP não encontrada ao lado deste script. Extraia o zip inteiro antes de instalar." }
+if (-not (Test-Path (Join-Path $pacote 'SATUS_Conversor_STEP.exe'))) {
+  # erro comum: rodar o instalador de dentro do código-fonte (conversor\empacotamento\instalador), que não tem o programa compilado
+  Write-Host ''
+  Write-Host 'O programa compilado (pasta SATUS_Conversor_STEP) não está ao lado deste instalador.' -ForegroundColor Red
+  Write-Host 'Use o PACOTE de instalação, não o código-fonte:' -ForegroundColor Yellow
+  Write-Host '  1. GitHub > satus-visualizador-step > Releases > conversor-vX.Y.Z > SATUS_Conversor_STEP_vX.Y.Z.zip'
+  Write-Host '     (ou Actions > Conversor > última execução > Artifacts).'
+  Write-Host '  2. Extraia o zip inteiro numa pasta local (ex.: Downloads) e rode instalar.cmd de lá.'
+  Write-Host ''
+  throw 'Pacote incompleto: pasta SATUS_Conversor_STEP não encontrada.'
+}
 
 # fecha o conversor (e motores presos, ex.: janela de erro aberta) e espera os arquivos serem liberados
 function Parar-Conversor {
