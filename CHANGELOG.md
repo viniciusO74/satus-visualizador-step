@@ -2,6 +2,12 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/); versionamento semântico, separado para o visualizador (`vX.Y.Z`) e o conversor (`conversor-vX.Y.Z`).
 
+## Visualizador 1.7.1 (16/12/2026)
+
+- **Giro adaptativo:** o visualizador mede os quadros durante o giro, zoom e deslocamento; se a placa de vídeo não acompanha (mediana acima de 30 ms por quadro), passa sozinho a girar sem arestas e com resolução menor (nível 1) e, se ainda lento, com resolução ainda menor (nível 2). Volta ao normal ao parar. Antes, isso só valia acima de 1,5 milhão de triângulos ou 3.000 corpos (o C126021, com 2.864 corpos e 1,3 milhão de triângulos, ficava de fora).
+- Pede a placa de vídeo dedicada em notebooks com duas placas (`powerPreference: high-performance`).
+- "Sobre" mostra a placa de vídeo usada pelo navegador; aviso quando o navegador desenha sem aceleração por hardware.
+
 ## Visualizador 1.7.0 (14/12/2026)
 
 - **Abertura escalonada:** o modelo aparece assim que a malha está pronta; arestas, áreas, volumes e materiais são calculados em seguida, com o modelo já na tela (girar, ocultar, selecionar). Com o conversor, as medidas exatas chegam por último. Enquanto isso, o painel mostra "calculando…", a linha de estado indica a etapa e os modos de medição pedem para aguardar.

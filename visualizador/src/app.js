@@ -13,7 +13,7 @@ THREE.BatchedMesh.prototype.computeBoundsTree = computeBatchedBoundsTree;
 THREE.BatchedMesh.prototype.disposeBoundsTree = disposeBatchedBoundsTree;
 THREE.BatchedMesh.prototype.raycast = acceleratedRaycast;
 
-const APP = { nome: 'Visualizador STEP', versao: '1.7.0', data: '14/12/2026' };
+const APP = { nome: 'Visualizador STEP', versao: '1.7.1', data: '16/12/2026' };
 
 /* níveis de precisão da malha; "auto" escolhe pelo tamanho do arquivo */
 const NIVEIS = ['muito_leve', 'leve', 'normal', 'alta'];
@@ -61,7 +61,8 @@ function medindo() { return E.corpos.length > 0 && (!E.fase2 || E.aguardaExato);
 
 /* ---------------- cena ---------------- */
 const tela = $('tela');
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: false });
+// high-performance: em notebooks com duas placas, pede a dedicada
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.autoClear = false;
 tela.insertBefore(renderer.domElement, tela.firstChild);
@@ -111,8 +112,10 @@ function rotuloEixo(txt, cor) {
 
 let pedido = false;
 function pedir() { if (!pedido) { pedido = true; requestAnimationFrame(desenhar); } }
+let tQuadro = 0;
 function desenhar() {
   pedido = false;
+  medirQuadro();
   const w = tela.clientWidth, h = tela.clientHeight;
   if (!w || !h) return;
   ajustarPlanos();
@@ -164,25 +167,59 @@ function criarControles() {
   ctrl.addEventListener('change', () => { durantePasso(); pedir(); });
   ctrl.update();
 }
-/* modelos pesados: durante o giro, zoom e deslocamento, sem arestas e com resolução menor; volta ao parar */
+/* Giro leve: durante o giro, zoom e deslocamento, sem arestas e com resolução menor; volta ao parar.
+   Liga sozinho em modelos pesados e, nos demais, quando a placa de vídeo não acompanha (quadros lentos medidos no giro).
+   Nível 2 (placa muito lenta): resolução ainda menor durante o movimento. */
 const PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 2);
-let interagindo = false, fimInteracao = null;
+const GIRO = { nivel: 0, media: 0, amostras: [] };            // nivel 0: normal; 1: leve; 2: muito leve (medido neste arquivo)
+let interagindo = false, fimInteracao = null, movendo = false;
 function modeloPesado() { return lote && (lote.triangulos > 1500000 || E.corpos.length > 3000); }
+function nivelGiro() { return Math.max(GIRO.nivel, modeloPesado() ? 1 : 0); }
+function resolucaoGiro() { return nivelGiro() >= 2 ? 0.6 : 1; }
+let tMudou = 0;   // 1o movimento desde o último quadro
 function durantePasso() {
-  if (!modeloPesado()) return;
-  if (!interagindo) {
+  movendo = true;
+  if (!tMudou) tMudou = performance.now();
+  if (!interagindo && nivelGiro() > 0) {
     interagindo = true;
     lote.linhas.visible = false;
-    if (PIXEL_RATIO > 1) renderer.setPixelRatio(1);
+    renderer.setPixelRatio(Math.min(PIXEL_RATIO, resolucaoGiro()));
   }
   clearTimeout(fimInteracao);
   fimInteracao = setTimeout(() => {
+    movendo = false; tQuadro = 0; GIRO.amostras = [];
+    if (!interagindo) return;
     interagindo = false;
     if (lote) lote.linhas.visible = E.arestas;
-    if (PIXEL_RATIO > 1) renderer.setPixelRatio(PIXEL_RATIO);
+    renderer.setPixelRatio(PIXEL_RATIO);
     pedir();
   }, 200);
 }
+/* Intervalo entre quadros seguidos de movimento. Usa a mediana dos últimos 10 (uma pausa do mouse não pesa);
+   acima de 30 ms (menos de ~33 quadros/s) o giro "arrasta" e passa ao nível seguinte. */
+function medirQuadro() {
+  const t = performance.now(), dt = t - tQuadro;
+  if (movendo && tQuadro && tMudou && lote) {
+    GIRO.amostras.push(Math.min(dt, 1000));
+    if (GIRO.amostras.length > 10) GIRO.amostras.shift();
+    if (GIRO.amostras.length === 10) {
+      GIRO.media = GIRO.amostras.slice().sort((a, b) => a - b)[5];
+      if (GIRO.media > 30 && GIRO.nivel < 2) {
+        GIRO.nivel = nivelGiro() + 1; GIRO.amostras = [];
+        interagindo = false; durantePasso();          // aplica já, no mesmo giro
+      }
+    }
+  }
+  tQuadro = movendo ? t : 0; tMudou = 0;
+}
+/* placa de vídeo em uso (mostrada em Sobre); sem aceleração por hardware o giro fica muito lento */
+const PLACA = (() => {
+  try {
+    const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const nome = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    return { nome: String(nome || 'desconhecida'), software: /swiftshader|basic render|llvmpipe|software/i.test(String(nome)) };
+  } catch (e) { return { nome: 'desconhecida', software: false }; }
+})();
 const DIRS = {
   Y: { iso: [1, 0.8, 1], frente: [0, 0, 1], tras: [0, 0, -1], dir: [1, 0, 0], esq: [-1, 0, 0], topo: [0, 1, 1e-4], base: [0, -1, 1e-4] },
   Z: { iso: [1, -1, 0.8], frente: [0, -1, 0], tras: [0, 1, 0], dir: [1, 0, 0], esq: [-1, 0, 0], topo: [0, -1e-4, 1], base: [0, -1e-4, -1] }
@@ -544,6 +581,7 @@ function montarCena(res) {
   malha.frustumCulled = false;
   grupoCorpos.add(malha, linhas);
   lote = { malha, linhas, faixas: new Array(n).fill([0, 0]), triIni, triangulos: nTri, arestasSujas: false };
+  GIRO.nivel = 0; GIRO.amostras = []; GIRO.media = 0;
   E.raiz = res.raiz; E.materiais = null; E.exato = false; E.fase2 = false; E.aguardaExato = false; E.completo = false; E.tCompleto = 0;
   infoMateriais();
   aplicarTransparencia();
@@ -1173,6 +1211,8 @@ window.addEventListener('keydown', (ev) => {
 
 /* ---------------- início ---------------- */
 matLinhaSel = matLinha(0x6F8259, 4); matLinhaHover = matLinha(0xA9C18A, 4); matLinhaMed = matLinha(0x231F20, 2.5);
+$('placa-sobre').textContent = 'Placa de vídeo em uso pelo navegador: ' + PLACA.nome + (PLACA.software ? ' (sem aceleração por hardware)' : '') + '.';
+if (PLACA.software) setTimeout(() => aviso('O navegador está desenhando sem a placa de vídeo (aceleração por hardware desligada): girar o modelo fica lento. Veja "Sobre o Visualizador".'), 1500);
 $('versao').textContent = 'v' + APP.versao; $('versao-lat').textContent = 'v' + APP.versao; $('versao-sobre').textContent = 'Versão ' + APP.versao + ' · ' + APP.data;
 $('bt-vertical').textContent = 'Vertical: ' + E.vertical;
 criarControles();
@@ -1181,4 +1221,6 @@ aplicarBarras(); enquadrar('iso');
 atualizarPropriedades(); desenharPainel();
 verificarConversor();
 window.addEventListener('focus', () => { if (!E.carregando) verificarConversor(); });
-window.SATUS_VISOR = { E, CONV, verificarConversor, abrirArquivo, lote: () => lote, renderer, reprocessar, pedir, enquadrar, definirModo, capturar, clicar, paraTela };   // apoio a testes
+// teste: gira a câmera em torno do alvo como o mouse faria (dispara o mesmo evento 'change')
+const girarTeste = (rad) => { const v = cam.position.clone().sub(ctrl.target).applyAxisAngle(cam.up, rad); cam.position.copy(ctrl.target).add(v); ctrl.update(); };
+window.SATUS_VISOR = { girarTeste, GIRO, PLACA, E, CONV, verificarConversor, abrirArquivo, lote: () => lote, renderer, reprocessar, pedir, enquadrar, definirModo, capturar, clicar, paraTela };   // apoio a testes

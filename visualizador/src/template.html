@@ -269,6 +269,7 @@
   <div class="caixa sobre">
     <div class="card-topo"><h2 id="t-sobre" style="font-size:14.67px;text-transform:uppercase;letter-spacing:.4px;margin:0">Sobre o Visualizador STEP</h2><button class="b" id="bt-fechar-sobre">Fechar</button></div>
     <p id="versao-sobre" class="nota"></p>
+    <p id="placa-sobre" class="nota"></p>
     <p>Ferramenta de uso interno da SATUS para abrir arquivos STEP (.step, .stp), IGES e BREP, medir distâncias, arestas, ângulos e áreas e estimar o peso. É um arquivo único: abre no navegador (Edge ou Chrome), sem internet. O modelo é lido neste computador e não é enviado a lugar algum.</p>
     <h3>Como os valores são calculados</h3>
     <ul>
@@ -292,6 +293,7 @@
     </ul>
     <h3>Limites conhecidos</h3>
     <ul>
+      <li>Fluidez do giro: depende da placa de vídeo. Quando os quadros ficam lentos, o visualizador passa sozinho a girar sem arestas e com resolução menor, e volta ao normal ao parar. Se mesmo assim estiver lento, confira acima a placa em uso: "SwiftShader", "Microsoft Basic Render" ou "sem aceleração por hardware" indicam que o navegador não está usando a placa de vídeo (no Edge/Chrome: Configurações › Sistema › "Usar aceleração de hardware", e reiniciar o navegador). Em notebooks com duas placas, defina o navegador como "Alto desempenho" em Configurações do Windows › Sistema › Tela › Gráficos.</li>
       <li>Sem o conversor local, a leitura é lenta: no ambiente de teste, um STEP de 41 MB com 1.000 corpos levou 87 s no navegador e 23 s com o conversor. Arquivos de centenas de MB podem não abrir no navegador, por limite de memória.</li>
       <li>Não edita nem salva o modelo; não mede distância mínima entre superfícies curvas.</li>
     </ul>
